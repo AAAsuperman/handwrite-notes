@@ -1,0 +1,98 @@
+# handwrite-notes
+
+生成"真人手写风格"的学习笔记图片（中文 / 公式 / 符号）。看着舒服、清晰不假。
+
+把文字内容渲染成一张像真人一笔一写的中性笔手写笔记 JPG。
+
+## 快速开始
+
+```bash
+git clone https://github.com/<你的用户名>/handwrite-notes.git
+cd handwrite-notes
+pip install pillow numpy opencv-python matplotlib fonttools
+
+python3.11 scripts/render_notes.py examples/prob_4_4.py out.jpg
+```
+
+输出 `out.jpg`，固定 seed 可复现（两次渲染 MD5 一致）。
+
+## 用作 Agent Skill
+
+把整个目录放到 `~/.codebuddy/skills/handwrite-notes/`（或任意 agent 的 skills 目录），agent 读 `SKILL.md` 即可按规范调用。跨 agent 通用：只要能读 `SKILL.md` + 跑 Python 脚本。
+
+## 内容格式
+
+写一个 spec 文件，`LINES` 里每项是 `(行类型, 内容)`：
+
+```python
+LINES = [
+    ('h', '4-4 1.'),                                    # 题号/标题
+    ('t', '解：设第 i 次掷骰子的点数为 X₁，则'),          # 纯文字（可含 ₁₂₃₄、°′″、希腊字母）
+    ('m', '由切比雪夫不等式，$P(|X-14|<4)\\geq 1-\\frac{D(X)}{4^2}$'),  # 文字 + $公式$ 混排
+    ('f', '$E(X)=14,\\quad D(X)=4\\times\\frac{35}{12}$'),               # 整行公式
+    ('gap', ''),                                        # 空行
+]
+```
+
+也支持 JSON：`[["h","题号"],["t","文字"]]`。
+
+- 简单算式（`E(X)=14`、`X~B(100,0.2)`、`ρ_xy=-0.5`）**直接写在 `t` 行**，别包 `$...$`
+- 只有需要**分式 / 根号 / 求和 / 上下标 / 极限**时才用 `$...$`
+
+可选参数：`--seed 21 --width 1650 --wrap 26`
+
+## 技术路线
+
+**字体轮廓 + 低频位移场**。不做骨架提取、不做逐笔重绘（已验证会翻车：汉字又丑又抖，密集字丢笔粘连）。
+
+| 内容 | 做法 |
+|---|---|
+| 中文 / 数字 / 希腊字母 / 符号 | 新叶念体轮廓 + 低频位移场（汉字 amp 0.42、ASCII 0.18，不旋转） |
+| 公式里的字母数字 | mathtext + 手写英文字体 Kalam |
+| **公式结构**（根号/分式/大括号/上下限） | `scripts/hw_formula.py` **自己手绘** —— mathtext 原生的根号/分数线是印刷体几何形状，线宽只有字母笔画一半（实测 2px vs 5px），一眼就假 |
+| 纸张 / 墨色 / 断行 / 符号对齐 | 固定暖白纸 `(253,252,248)`、固定墨色 `(22,22,25)`、四类符号垂直对齐 |
+
+## 目录
+
+```
+SKILL.md                  # agent 入口说明
+scripts/
+  render_notes.py         # 渲染入口（CLI）
+  hw_engine.py            # 字形/纸张/逐字符排版
+  hw_formula.py           # 手绘公式排版器（根号/分式/大括号/上下标）
+fonts/
+  XinYeNianTi.ttf         # 手写中文字体
+  HWKalam.ttf             # 手写英文字体（mathtext 用，name table 已改 ASCII 名）
+references/
+  内容格式.md              # spec 详细格式
+  规则与自检.md            # 渲染后必须检查的项 + 踩坑记录
+examples/
+  prob_4_4.py             # 完整示例（概率论习题解答）
+```
+
+## 核心规则（都是踩坑换来的）
+
+1. **清晰第一**：不加高斯模糊、不做逐字旋转插值——会把字弄糊弄抖。
+2. **同一支笔**：固定墨色，符号不额外放大/加深，汉字线宽不能比公式粗。
+3. **同字不同形**：低频位移场 + 轻微缩放，不旋转；幅度大了会"发抖"。
+4. **逐字符渲染**：含符号的文字绝不能整串 `draw.text`。
+5. **符号垂直对齐分四类**：度分秒贴数字右上 / `= − + ≈ / ( )` 对齐数字中线 / 希腊字母按基线 / `一二三` 按视觉中线。
+6. **公式结构手绘**：根号/分数线/大括号不要用 mathtext 原生的。
+7. **希腊字母不要交给 mathtext**：Kalam 缺这些字形，会悄悄回退到 Computer Modern 印刷衬线体。`hw_formula._GREEK` 表里已映射到新叶念体字形。
+8. **公式命令后必须留空格**：`\leq X` 写成 `\leqX` 会报 `Unknown symbol`。
+
+详见 `references/规则与自检.md`。
+
+## 已知不足
+
+- "真正的真人笔迹质感"只有本人写才有；本项目做到的是**清晰、自然、不机械**，不是伪造。
+- 纸张是纯色暖白，不做旧、不加暗角。
+- 复杂公式（矩阵、积分号、多行对齐）未覆盖，`hw_formula.py` 支持 `\frac \sqrt _ ^ \sum \lim \prod \int \left \right`。
+
+## 依赖
+
+Python 3.11，`pillow` `numpy` `opencv-python` `matplotlib` `fonttools`
+
+## License
+
+MIT
