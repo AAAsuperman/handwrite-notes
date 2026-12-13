@@ -7,14 +7,26 @@
 ## 快速开始
 
 ```bash
-git clone https://github.com/<你的用户名>/handwrite-notes.git
+git clone https://github.com/AAAsuperman/handwrite-notes.git
 cd handwrite-notes
 pip install pillow numpy opencv-python matplotlib fonttools
 
-python3.11 scripts/render_notes.py examples/prob_4_4.py out.jpg
+python3.11 scripts/render_notes.py examples/prob_4_4.py out.jpg --profile HN01
 ```
 
 输出 `out.jpg`，固定 seed 可复现（两次渲染 MD5 一致）。
+
+## 字体风格配置
+
+渲染入口支持通过 --profile 选择手写风格配置：
+
+```bash
+python3.11 scripts/render_notes.py examples/prob_4_4.py out.jpg --profile HN01 --seed 21
+```
+
+首个配置 HN01（自然学生手写）把现有引擎的低频位移、轻微缩放、行级起伏、字距和墨色变化参数集中到 profiles/HN01.json。默认参数与原引擎保持一致，避免新配置改变现有输出风格。
+
+新增风格时复制一份 JSON 配置并使用新的 ID。字形变体选择器目前提供基础接口；原创字形资产会在后续阶段逐套制作，不把简单旋转或模糊当作字形变体。
 
 ## 用作 Agent Skill
 
@@ -96,3 +108,40 @@ Python 3.11，`pillow` `numpy` `opencv-python` `matplotlib` `fonttools`
 ## License
 
 MIT
+
+## Windows 桌面应用（开发中）
+
+桌面 GUI 复用现有手写渲染引擎，不另起一套公式或文字渲染逻辑。
+
+### 安装 GUI 依赖并启动
+
+```powershell
+py -3.11 -m pip install -r requirements-gui.txt
+py -3.11 -m app
+```
+
+### 当前 GUI 功能
+
+- 直接写字：多行输入；行首 # 创建标题；空行保留段落间距。
+- 公式输入：行内公式使用 $...$；独立 LaTeX 公式可直接粘贴；不匹配的 $ 会提示错误。
+- 高级 spec：加载现有 .py / .json 文件，兼容原 CLI 的 LINES 格式。
+- 实时预览：输入或调整设置后自动刷新，渲染放在后台线程执行。
+- 生成设置：选择已安装的字体 profile、随机种子、画布宽度和换行长度。
+- 项目保存：保存为 .hnote，保留正文、已加载的高级 spec 内容和生成设置。
+- 导出：JPG、PNG，以及单页长图 PDF。
+- 导出完成后可直接打开输出文件所在目录。
+
+当前只有 HN01（自然学生手写）一个 profile。字体选择器会自动读取 profiles 目录中的配置；毛笔、铅笔、马克笔等字体包尚未完成。PDF 当前把整张长图放入单页 PDF，A4 自动分页属于后续版本。
+
+### Python spec 安全提示
+
+高级模式中的 .py 文件会执行其中的 Python 代码。只加载自己编写或信任的文件；不可信来源优先使用 JSON spec。
+
+### Windows 打包（本地构建）
+
+```powershell
+py -3.11 -m pip install -r requirements-build.txt
+powershell -ExecutionPolicy Bypass -File packaging/build_windows.ps1
+```
+
+目标输出为 dist/HandwriteNotes.exe。字体文件的嵌入和再分发授权仍需逐项核实；授权未确认前不要公开发布包含这些字体的二进制安装包。

@@ -20,12 +20,16 @@ description: 生成"真人手写风格"的学习笔记图片（中文/公式/符
 2. 运行：
 
 ```bash
-python3.11 ~/.codebuddy/skills/handwrite-notes/scripts/render_notes.py spec.py /workspace/手写笔记/输出.jpg
-# 可选：--seed 21 --width 1650 --wrap 26
+python3.11 ~/.codebuddy/skills/handwrite-notes/scripts/render_notes.py spec.py /workspace/手写笔记/输出.jpg --profile HN01
+# 可选：--seed 21 --width 1650 --wrap 26 --profile HN01
 ```
 
 3. **自检**（见 `references/规则与自检.md`）：放大看符号认不认得出、减号是否在中线、行距是否均匀、公式有没有贴到上一行
 4. 用 `present_files` 把成品给用户
+
+## 风格配置
+
+渲染时可使用 --profile HN01 选择自然学生手写风格。风格参数位于 profiles/HN01.json；后续风格应通过独立配置扩展，不改变现有公式排版规则。
 
 ## 内容格式速览
 

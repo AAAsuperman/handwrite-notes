@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install core dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run unit and render-service tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Check deterministic rendering
+        run: |
+          python scripts/render_notes.py examples/prob_4_4.py /tmp/hn01-a.jpg --seed 21 --profile HN01
+          python scripts/render_notes.py examples/prob_4_4.py /tmp/hn01-b.jpg --seed 21 --profile HN01
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+          first = hashlib.sha256(Path("/tmp/hn01-a.jpg").read_bytes()).hexdigest()
+          second = hashlib.sha256(Path("/tmp/hn01-b.jpg").read_bytes()).hexdigest()
+          if first != second:
+              raise SystemExit("same seed did not produce identical output")
+          print("deterministic render:", first)
+          PY
+
+  gui-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install GUI dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-gui.txt
+
+      - name: Smoke-test desktop window offscreen
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -p "test_gui_smoke.py" -v

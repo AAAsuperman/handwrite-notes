@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "id": "HN01",
+  "name": "自然学生手写",
+  "description": "沿用当前已验证的字体轮廓与低频位移场路线；轻微变化优先，不旋转、不模糊。",
+  "variation": {
+    "cjk_warp_px": 0.42,
+    "latin_warp_px": 0.18,
+    "scale_x": [0.975, 1.025],
+    "scale_y": [0.985, 1.015],
+    "ink_alpha": [0.96, 1.0],
+    "line_slope": [-0.0012, 0.0012],
+    "line_wave_px": 0.35,
+    "glyph_x_jitter_px": [-0.35, 0.35],
+    "glyph_y_jitter_px": [-0.4, 0.4],
+    "cjk_spacing_jitter_px": [-0.35, 0.45],
+    "formula_warp_px": 0.55
+  }
+}

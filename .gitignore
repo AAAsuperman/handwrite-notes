@@ -2,4 +2,9 @@ __pycache__/
 *.pyc
 *.jpg
 *.png
+*.pdf
+*.hnote
+build/
+dist/
+.venv-build/
 out/
