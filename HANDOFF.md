@@ -140,3 +140,40 @@ for n in ['Phi','Sigma','rho','lambda','varepsilon','to','approx','leq','sum','i
 - tests/ 与 GitHub Actions：增加配置/变体单测及固定 seed 渲染一致性检查。
 
 继续开发时必须遵守本文件第三、四节的禁用路线与视觉自检要求。此阶段不宣称已制作完成原创 TTF 字体，也不承诺任何 AI 检测结果。
+
+---
+
+## 八、上传的 EXE 参考评审与桌面 GUI MVP（2026-12-13）
+
+### 参考 EXE 实际提供的体验
+
+根据用户上传的 handwrite-notes-exe.zip、使用说明、示例 spec、输出图片和 EXE 文件检查：
+
+- EXE 是 Windows x64 GUI 程序；静态字符串显示使用 PyInstaller one-file，包含 tkinter / ttk。
+- 使用说明描述两个入口：直接写字（推荐）和高级 spec。
+- 直接写字支持每行一段、行首 # 标题、空行、LaTeX 公式和 seed。
+- 高级入口支持 .py / .json spec，随包提供概率论示例。
+- 输出是 JPG 长图；说明中明确提到矩阵环境尚不支持。
+
+### 这次桌面应用实现
+
+- app/main.py、app/main_window.py：PySide6 双栏桌面 UI，包含直接写字 / 高级 spec 两个标签页、生成设置、实时预览区域。
+- app/document.py：直接输入语法解析、LaTeX 自动识别、标题/空行处理、矩阵等当前未支持环境的明确报错，以及 .hnote 项目序列化。
+- app/render_service.py：复用 Handwriter 和原 spec loader；JPG 直接输出，PNG 和单页长图 PDF 通过 Pillow 转换。
+- 实时预览在 Qt 后台线程执行；输入变化经短暂 debounce 后刷新。
+- 支持选择现有 profile、seed、画布宽度、换行长度；当前只注册 HN01。
+- packaging/ 提供 PyInstaller spec 和 Windows 构建脚本。
+- requirements-gui.txt / requirements-build.txt 将桌面依赖与核心 CLI 依赖分开。
+- tests/ 增加直接输入解析、项目往返、渲染导出和 GUI offscreen smoke tests。
+
+### 当前限制与发布门槛
+
+- 还没有制作多套原创 TTF 字体；字体选择器目前只显示 HN01。
+- 毛笔、铅笔、马克笔等真实笔触风格尚未接入。
+- PDF 是单页长图，不是 A4 分页文档。
+- 矩阵、cases、aligned 环境仍未实现，直接输入会给出明确提示。
+- .py spec 会执行代码，GUI 已增加信任提示。
+- PySide6 GUI 尚需在 Windows 10/11 实机运行验证；CI 的 offscreen smoke test 通过后也不能替代 Windows 端到端验收。
+- 字体的嵌入和再分发授权未完成核验，不得在授权确认前公开发布打包 EXE。
+
+继续开发优先级：Windows GUI 实机验证 -> A4 分页与 PDF -> 矩阵/分段/多行公式 -> 第二套原创手写字形资产 -> 毛笔/铅笔/马克笔 profile。

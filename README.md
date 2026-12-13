@@ -108,3 +108,40 @@ Python 3.11，`pillow` `numpy` `opencv-python` `matplotlib` `fonttools`
 ## License
 
 MIT
+
+## Windows 桌面应用（开发中）
+
+桌面 GUI 复用现有手写渲染引擎，不另起一套公式或文字渲染逻辑。
+
+### 安装 GUI 依赖并启动
+
+```powershell
+py -3.11 -m pip install -r requirements-gui.txt
+py -3.11 -m app
+```
+
+### 当前 GUI 功能
+
+- 直接写字：多行输入；行首 # 创建标题；空行保留段落间距。
+- 公式输入：行内公式使用 $...$；独立 LaTeX 公式可直接粘贴；不匹配的 $ 会提示错误。
+- 高级 spec：加载现有 .py / .json 文件，兼容原 CLI 的 LINES 格式。
+- 实时预览：输入或调整设置后自动刷新，渲染放在后台线程执行。
+- 生成设置：选择已安装的字体 profile、随机种子、画布宽度和换行长度。
+- 项目保存：保存为 .hnote，保留正文、已加载的高级 spec 内容和生成设置。
+- 导出：JPG、PNG，以及单页长图 PDF。
+- 导出完成后可直接打开输出文件所在目录。
+
+当前只有 HN01（自然学生手写）一个 profile。字体选择器会自动读取 profiles 目录中的配置；毛笔、铅笔、马克笔等字体包尚未完成。PDF 当前把整张长图放入单页 PDF，A4 自动分页属于后续版本。
+
+### Python spec 安全提示
+
+高级模式中的 .py 文件会执行其中的 Python 代码。只加载自己编写或信任的文件；不可信来源优先使用 JSON spec。
+
+### Windows 打包（本地构建）
+
+```powershell
+py -3.11 -m pip install -r requirements-build.txt
+powershell -ExecutionPolicy Bypass -File packaging/build_windows.ps1
+```
+
+目标输出为 dist/HandwriteNotes.exe。字体文件的嵌入和再分发授权仍需逐项核实；授权未确认前不要公开发布包含这些字体的二进制安装包。
