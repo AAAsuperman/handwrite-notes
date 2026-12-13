@@ -1,6 +1,11 @@
 # -*- coding: utf-8 -*-
 """GUI 入口：双击 exe 弹窗。支持「直接写字」「spec 文件」两种模式。"""
 import os, sys, threading, re
+import queue
+import tempfile
+from pathlib import Path
+
+from PIL import Image, ImageTk
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -223,12 +228,18 @@ def do_render(lines, out_path, seed=21, width=1650, wrap=26, progress=None, styl
 def render(spec_path, out_path, seed=21, width=1650, wrap=26, progress=None, style=None):
     if progress:
         progress('读取 spec...')
-    lines = load_spec(spec_path)
+    if Path(spec_path).suffix.lower() == '.json':
+        import json
+        with open(spec_path, encoding='utf-8-sig') as stream:
+            lines = json.load(stream)
+    else:
+        lines = load_spec(spec_path)
+    if not isinstance(lines, list) or not lines or any(
+            not isinstance(row, (list, tuple)) or len(row) != 2
+            or row[0] not in ('h', 't', 'm', 'f', 'gap') or not isinstance(row[1], str)
+            for row in lines):
+        raise ValueError('spec 应包含至少一行 [类型, 文本]。类型支持 h、t、m、f、gap。')
     return do_render(lines, out_path, seed=seed, width=width, wrap=wrap, progress=progress, style=style)
-
-
-def exe_dir():
-    return os.path.dirname(os.path.abspath(sys.argv[0]))
 
 
 def scan_garbage(text):
@@ -272,6 +283,8 @@ LINES = [
 class App:
     def __init__(self, root):
         self.root = root
+        self.render_events = queue.SimpleQueue()
+        self.last_output = None
         root.title('手写笔记生成器')
         root.geometry('880x900')
         root.minsize(760, 720)
@@ -295,6 +308,9 @@ class App:
                                 activeforeground='white', font=(FONT, 13, 'bold'),
                                 relief='flat', height=2, cursor='hand2')
         self.go_btn.pack(fill='x')
+        self.preview_btn = ttk.Button(bottom, text='预览最近生成的图片',
+                                      command=self.show_preview, state='disabled')
+        self.preview_btn.pack(anchor='e', pady=(6, 0))
         self.status = tk.StringVar(value='就绪 · 在上面写点内容，点「生成图片」即可')
         tk.Label(bottom, textvariable=self.status, font=(FONT, 9), fg=C_SUB,
                  bg=C_BG, anchor='w').pack(fill='x', pady=(6, 0))
@@ -466,12 +482,15 @@ class App:
 
     # ---------- 页2 动作 ----------
     def make_template(self):
-        p = os.path.join(exe_dir(), '我的模板.py')
+        p = filedialog.asksaveasfilename(title='保存 spec 模板', initialfile='我的模板.py',
+                                         defaultextension='.py', filetypes=[('Python spec', '*.py')])
+        if not p:
+            return
         try:
             with open(p, 'w', encoding='utf-8') as f:
                 f.write(SPEC_TEMPLATE)
             self.spec.set(p)
-            self.out.set(os.path.join(exe_dir(), '我的模板.jpg'))
+            self.out.set(os.path.splitext(p)[0] + '.jpg')
             messagebox.showinfo('已生成',
                 'spec 模板已生成：\n' + p + '\n\n'
                 '用记事本打开它，改 LINES 里的内容保存，\n'
@@ -490,25 +509,38 @@ class App:
                 self.out.set(os.path.splitext(p)[0] + '.jpg')
 
     def use_example(self):
-        example = os.path.join(exe_dir(), '示例_概率论.py')
-        if not os.path.exists(example):
-            # exe 内自带一份示例，写到同目录
-            try:
-                src = os.path.join(getattr(sys, '_MEIPASS', HERE), 'examples', 'prob_4_4.py')
-                if os.path.exists(src):
-                    with open(src, 'r', encoding='utf-8') as f:
-                        data = f.read()
-                    with open(example, 'w', encoding='utf-8') as f:
-                        f.write(data)
-            except Exception:
-                pass
-        if not os.path.exists(example):
-            messagebox.showwarning('找不到示例',
-                '示例文件不在同目录。可以点「一键生成 spec 模板文件」自己生成一个。')
+        resources = Path(getattr(sys, '_MEIPASS', Path(HERE).parent))
+        source = resources / 'examples' / 'prob_4_4.py'
+        if not source.is_file():
+            messagebox.showwarning('找不到示例', '程序缺少 examples/prob_4_4.py。')
             return
-        self.spec.set(example)
-        self.out.set(os.path.join(exe_dir(), '示例输出.jpg'))
+        self.spec.set(str(source))
+        self.out.set(str(Path.home() / '示例输出.jpg'))
         self.status.set('已填入示例，点「生成图片」试试')
+
+    def show_preview(self):
+        if self.last_output is None:
+            return
+        try:
+            with Image.open(self.last_output) as source:
+                width = min(source.width, 800)
+                height = max(1, round(source.height * width / source.width))
+                page = source.resize((width, height), Image.Resampling.LANCZOS)
+        except OSError as exc:
+            messagebox.showerror('无法打开预览', str(exc))
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title(self.last_output.name)
+        dialog.geometry(f'{width + 22}x{min(height, 760)}')
+        canvas = tk.Canvas(dialog, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(dialog, orient='vertical', command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set, scrollregion=(0, 0, width, height))
+        scrollbar.pack(side='right', fill='y')
+        canvas.pack(side='left', fill='both', expand=True)
+        canvas.photo = ImageTk.PhotoImage(page, master=dialog)
+        canvas.create_image(0, 0, image=canvas.photo, anchor='nw')
+        dialog.bind('<MouseWheel>', lambda event: canvas.yview_scroll(
+            -int(event.delta / 120), 'units'))
 
     def pick_out(self):
         p = filedialog.asksaveasfilename(title='保存图片', defaultextension='.jpg',
@@ -538,16 +570,20 @@ class App:
     def go(self):
         out = self.out.get().strip()
         if not out:
-            out = os.path.join(exe_dir(), '手写笔记.jpg')
+            out = str(Path.home() / '手写笔记.jpg')
         elif not os.path.splitext(out)[1]:
             out += '.jpg'
-        self.out.set(out)
+        destination = Path(out).expanduser().resolve()
+        if destination.suffix.lower() not in {'.jpg', '.jpeg'}:
+            messagebox.showerror('格式错误', '请选择 .jpg 或 .jpeg 文件。')
+            return
+        self.out.set(str(destination))
         style = self._style()
 
         mode = self.nb.tab(self.nb.select(), 'text')
         if '直接写字' in mode:
-            raw = self.textbox.get('1.0', 'end').strip()
-            if not raw:
+            raw = self.textbox.get('1.0', 'end-1c')
+            if not raw.strip():
                 messagebox.showerror('没内容', '请先在上面的文本框里写点东西。')
                 return
             bad = scan_garbage(raw)
@@ -565,7 +601,7 @@ class App:
                     '点「确定」继续生成，点「取消」返回修改。' % (len(bad), shown))
                 if not ok:
                     return
-            lines = parse_text(raw)
+            lines = parse_text(raw.strip())
         else:
             spec = self.spec.get().strip()
             if not spec or not os.path.exists(spec):
@@ -579,6 +615,9 @@ class App:
                     '这里要选 .py / .json 的 spec 文件，不要把图片选进来。\n'
                     '想直接写字请切到第一个标签页「直接写字」。')
                 return
+            if ext == '.py' and Path(spec).resolve() != Path(getattr(sys, '_MEIPASS', Path(HERE).parent), 'examples', 'prob_4_4.py').resolve():
+                if not messagebox.askyesno('确认运行 Python spec', '该文件会执行 Python 代码。仅在信任文件来源时继续。', default='no'):
+                    return
             lines = None
 
         try:
@@ -587,27 +626,65 @@ class App:
             messagebox.showerror('seed 错误', 'seed 必须是数字。')
             return
 
-        status = self.status
+        if not 0 <= seed < 2**32:
+            messagebox.showerror('seed 错误', 'seed 必须在 0 至 4294967295 之间。')
+            return
+        if destination.exists() and not messagebox.askyesno(
+                '覆盖图片', f'文件已经存在，是否覆盖？\n{destination}', default='no'):
+            return
+
         self.go_btn.configure(state='disabled', text='正在生成…')
+        self.status.set('正在准备渲染…')
+
+        def progress(message):
+            self.render_events.put(('progress', message))
 
         def work():
+            temporary = None
             try:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=destination.parent, suffix='.jpg',
+                                                 delete=False) as handle:
+                    temporary = Path(handle.name)
                 if lines is not None:
-                    size = do_render(lines, out, seed=seed,
-                                     progress=lambda m: status.set(m), style=style)
+                    size = do_render(lines, str(temporary), seed=seed,
+                                     progress=progress, style=style)
                 else:
-                    size = render(spec, out, seed=seed,
-                                  progress=lambda m: status.set(m), style=style)
-                self.root.after(0, lambda: messagebox.showinfo(
-                    '完成', '图片已生成：\n' + out + '\n尺寸 %dx%d' % (size[0], size[1])))
-                self.root.after(0, lambda: status.set('完成 · ' + out))
-            except Exception as e:
-                self.root.after(0, lambda: messagebox.showerror('渲染失败', str(e)))
-                self.root.after(0, lambda: status.set('失败'))
+                    size = render(spec, str(temporary), seed=seed,
+                                  progress=progress, style=style)
+                temporary.replace(destination)
+                self.render_events.put(('done', (destination, size)))
+            except Exception as exc:
+                self.render_events.put(('error', str(exc)))
             finally:
-                self.root.after(0, lambda: self.go_btn.configure(state='normal', text='生成图片'))
+                if temporary is not None:
+                    try:
+                        temporary.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
         threading.Thread(target=work, daemon=True).start()
+        self.root.after(60, self.poll_render)
+
+    def poll_render(self):
+        while True:
+            try:
+                event, data = self.render_events.get_nowait()
+            except queue.Empty:
+                self.root.after(60, self.poll_render)
+                return
+            if event == 'progress':
+                self.status.set(data)
+                continue
+            self.go_btn.configure(state='normal', text='生成图片')
+            if event == 'error':
+                self.status.set('生成失败')
+                messagebox.showerror('渲染失败', data)
+            else:
+                self.last_output, (width, height) = data
+                self.preview_btn.configure(state='normal')
+                self.status.set(f'已保存 · {width} × {height} · {self.last_output}')
+            return
 
 
 if __name__ == '__main__':
