@@ -20,6 +20,7 @@ import os, sys, json, argparse, importlib.util
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from hw_engine import Handwriter
+from writer_profile import list_profiles
 
 
 def load_spec(path):
@@ -40,15 +41,17 @@ def main():
     ap.add_argument('--margin-l', type=int, default=120)
     ap.add_argument('--margin-r', type=int, default=100)
     ap.add_argument('--wrap', type=int, default=26, help='每行最多字数（仅对 t 行生效）')
+    ap.add_argument('--profile', default='HN01', choices=list_profiles(),
+                    help='手写风格配置 ID（默认：HN01）')
     a = ap.parse_args()
 
     lines = load_spec(a.spec)
     hw = Handwriter(page_w=a.width, margin_l=a.margin_l, margin_r=a.margin_r,
-                    seed=a.seed, wrap_chars=a.wrap)
+                    seed=a.seed, wrap_chars=a.wrap, profile=a.profile)
     for kind, text in lines:
         hw.add(kind, text)
     size = hw.render(a.out)
-    print(f'输出: {a.out} {size[0]}x{size[1]}  seed={a.seed}')
+    print(f'输出: {a.out} {size[0]}x{size[1]}  seed={a.seed}  profile={a.profile}')
 
 
 if __name__ == '__main__':

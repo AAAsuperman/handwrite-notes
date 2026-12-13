@@ -20,6 +20,8 @@ import numpy as np
 import cv2
 from PIL import Image, ImageDraw, ImageFont
 
+from writer_profile import get_profile
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FONT_CJK = os.path.join(HERE, '..', 'fonts', 'XinYeNianTi.ttf')
 FONT_MATH = os.path.join(HERE, '..', 'fonts', 'HWKalam.ttf')
@@ -74,8 +76,9 @@ def make_paper(w, h, seed):
 
 
 # ----------------------------- 字形 -----------------------------
-def char_alpha(ch, size, rng, mild=False, path=FONT_CJK):
+def char_alpha(ch, size, rng, mild=False, path=FONT_CJK, profile=None):
     """字体轮廓 + 低频位移场（不模糊、不旋转）。"""
+    variation = get_profile(profile).variation
     font = _font(size, path)
     pad = int(size * 0.5)
     box = int(size * 2.6)
@@ -89,7 +92,7 @@ def char_alpha(ch, size, rng, mild=False, path=FONT_CJK):
               max(0, xs.min() - 2):min(a.shape[1], xs.max() + 3)]
     h, w = a.shape
     # 幅度要小：抖过头会显假、看着不舒服
-    amp = 0.18 if (mild or ch.isascii()) else 0.42
+    amp = variation.latin_warp_px if (mild or ch.isascii()) else variation.cjk_warp_px
     gy, gx = max(2, h // 5), max(2, w // 5)
     fy = cv2.resize(np.array([[rng.gauss(0, 1) for _ in range(gx)] for _ in range(gy)],
                              np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
@@ -98,12 +101,12 @@ def char_alpha(ch, size, rng, mild=False, path=FONT_CJK):
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     a = cv2.remap(a, xx + fx * amp, yy + fy * amp, cv2.INTER_LINEAR, borderValue=0)
     if not mild:
-        sx = rng.uniform(0.975, 1.025)
-        sy = rng.uniform(0.985, 1.015)
+        sx = rng.uniform(*variation.scale_x)
+        sy = rng.uniform(*variation.scale_y)
         nw, nh = max(2, int(round(w * sx))), max(2, int(round(h * sy)))
         if (nw, nh) != (w, h):
             a = cv2.resize(a, (nw, nh), interpolation=cv2.INTER_LANCZOS4)
-    a = a * rng.uniform(0.96, 1.0)        # 同一支笔，极轻微浓淡
+    a = a * rng.uniform(*variation.ink_alpha)  # 同一支笔，极轻微浓淡
     return np.clip(a, 0, 1)
 
 
@@ -137,10 +140,12 @@ def paste(page, a, px, py, color=INK):
 
 
 # ----------------------------- 公式 -----------------------------
-def formula_alpha(tex, size, rng, warp=0.55):
+def formula_alpha(tex, size, rng, warp=None, profile=None):
     """LaTeX -> alpha。结构（根号/分式/大括号/上下限）用手绘排版器，
     字符交给 mathtext + 手写英文字体。整体再过一遍位移场。"""
     import hw_formula
+    if warp is None:
+        warp = get_profile(profile).variation.formula_warp_px
     return hw_formula.render_formula(tex, size, rng, warp=warp)
 
 
@@ -151,11 +156,13 @@ BRACKET = set('()[]{}')
 BRACKET_SCALE = 1.14
 
 
-def draw_line(page, x, y, text, size, rng, color=INK):
+def draw_line(page, x, y, text, size, rng, color=INK, profile=None):
     """逐字符渲染一行文字，返回结束 x。y 为基线。"""
+    profile = get_profile(profile)
+    variation = profile.variation
     cx = float(x)
     x0 = float(x)
-    slope = rng.uniform(-0.0012, 0.0012)      # 整行极轻微倾斜
+    slope = rng.uniform(*variation.line_slope)  # 整行极轻微倾斜
 
     for ch in text:
         if ch == ' ':
@@ -169,7 +176,7 @@ def draw_line(page, x, y, text, size, rng, color=INK):
         # 下标 ₁ ₂：0.78 倍、底边对齐 size*0.90（0.98 会掉到字母下面悬空）
         if ch in ('₁', '₂', '₃', '₄'):
             base = {'₁': '1', '₂': '2', '₃': '3', '₄': '4'}[ch]
-            a = char_alpha(base, size, rng, mild=True)
+            a = char_alpha(base, size, rng, mild=True, profile=profile)
             a = cv2.resize(a, (max(2, int(a.shape[1] * 0.78)),
                                max(2, int(a.shape[0] * 0.78))),
                            interpolation=cv2.INTER_AREA)
@@ -180,14 +187,14 @@ def draw_line(page, x, y, text, size, rng, color=INK):
             continue
 
         is_dms = ch in DMS
-        a = char_alpha(ch, size, rng, mild=(is_dms or ch.isascii()))
+        a = char_alpha(ch, size, rng, mild=(is_dms or ch.isascii()), profile=profile)
         if a.max() <= 0.02:
             cx += size * 0.5
             continue
         if ch in BRACKET:
             # 新叶念体的括号字形是极小的短撇（半角也一样），单独看像逗号
             # -> 括号改用手写英文字体的字形，视觉高度和汉字对齐
-            a = char_alpha(ch, size * 1.02, rng, mild=True, path=FONT_MATH)
+            a = char_alpha(ch, size * 1.02, rng, mild=True, path=FONT_MATH, profile=profile)
         rz, cz = _rows_cols(a)
         if len(rz):
             if is_dms:
@@ -200,9 +207,9 @@ def draw_line(page, x, y, text, size, rng, color=INK):
                 py = int(y + size * 0.82 - rz.max())            # 基线
         else:
             py = int(y)
-        yoff = (cx - x0) * slope + math.sin((cx - x0) / 300.0) * 0.35
-        paste(page, a, int(cx + rng.uniform(-0.35, 0.35)),
-              py + int(yoff) + int(rng.uniform(-0.4, 0.4)), color)
+        yoff = (cx - x0) * slope + math.sin((cx - x0) / 300.0) * variation.line_wave_px
+        paste(page, a, int(cx + rng.uniform(*variation.glyph_x_jitter_px)),
+              py + int(yoff) + int(rng.uniform(*variation.glyph_y_jitter_px)), color)
 
         if len(cz):
             ink = cz.max() - cz.min() + 1
@@ -211,25 +218,27 @@ def draw_line(page, x, y, text, size, rng, color=INK):
             elif ch.isascii() or ch in CENTER or ch in LOW:
                 cx += ink + size * 0.025
             else:
-                cx += ink + size * 0.075 + rng.uniform(-0.35, 0.45)
+                cx += ink + size * 0.075 + rng.uniform(*variation.cjk_spacing_jitter_px)
         else:
             cx += size * 0.6
     return cx
 
 
-def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.37):
+def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.37, profile=None):
     """行内混排：$...$ 走公式排版，其余逐字符手写。"""
+    profile = get_profile(profile)
     parts = text.split('$')
     cx = float(x)
     for i, part in enumerate(parts):
         if not part:
             continue
         if i % 2 == 1:
-            a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng)
+            a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng,
+                               warp=profile.variation.formula_warp_px)
             paste(page, a, int(cx), int(y + size * 0.30 - a.shape[0] * 0.55), color)
             cx += a.shape[1] + size * 0.14
         else:
-            cx = draw_line(page, int(cx), y, part, size, rng, color)
+            cx = draw_line(page, int(cx), y, part, size, rng, color, profile=profile)
     return cx
 
 
@@ -281,12 +290,13 @@ class Handwriter:
     LH = {'h': 76, 't': 88, 'm': 88, 'f': 70, 'gap': 40}
 
     def __init__(self, page_w=1650, margin_l=120, margin_r=100, seed=21,
-                 wrap_chars=26):
+                 wrap_chars=26, profile=None):
         self.page_w = page_w
         self.ml, self.mr = margin_l, margin_r
         self.maxw = page_w - margin_l - margin_r
         self.seed = seed
         self.wrap_chars = wrap_chars
+        self.profile = get_profile(profile)
         self.lines = []
 
     def add(self, kind, text=''):
@@ -336,7 +346,7 @@ class Handwriter:
             if kind == 'h':
                 y += 26
                 draw_line(page, self.ml + rng.uniform(-2, 2), y + self.FS['h'] * 0.8,
-                          text, self.FS['h'], rng)
+                          text, self.FS['h'], rng, profile=self.profile)
                 last_bottom = y + self.FS['h'] + 4
                 y = last_bottom + 10
                 continue
@@ -344,14 +354,15 @@ class Handwriter:
                 base = y + self.FS[kind] * 0.86 + rng.uniform(-0.6, 0.6)
                 x = self.ml + rng.uniform(-1.5, 1.5)
                 if kind == 't':
-                    draw_line(page, x, base, text, self.FS['t'], rng)
+                    draw_line(page, x, base, text, self.FS['t'], rng, profile=self.profile)
                 else:
-                    draw_mixed(page, x, base, text, rng, self.FS['m'])
+                    draw_mixed(page, x, base, text, rng, self.FS['m'], profile=self.profile)
                 last_bottom = base + self.FS[kind] * 0.20
                 y = last_bottom + 50 + rng.uniform(-0.8, 0.8)
                 continue
             # 整行公式
-            a = formula_alpha(text, self.FS['f'], rng)
+            a = formula_alpha(text, self.FS['f'], rng,
+                               warp=self.profile.variation.formula_warp_px)
             if a.shape[1] > self.maxw:
                 s = self.maxw / a.shape[1]
                 a = cv2.resize(a, (self.maxw, max(2, int(a.shape[0] * s))),

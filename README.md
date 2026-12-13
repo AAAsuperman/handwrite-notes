@@ -7,14 +7,26 @@
 ## 快速开始
 
 ```bash
-git clone https://github.com/<你的用户名>/handwrite-notes.git
+git clone https://github.com/AAAsuperman/handwrite-notes.git
 cd handwrite-notes
 pip install pillow numpy opencv-python matplotlib fonttools
 
-python3.11 scripts/render_notes.py examples/prob_4_4.py out.jpg
+python3.11 scripts/render_notes.py examples/prob_4_4.py out.jpg --profile HN01
 ```
 
 输出 `out.jpg`，固定 seed 可复现（两次渲染 MD5 一致）。
+
+## 字体风格配置
+
+渲染入口支持通过 --profile 选择手写风格配置：
+
+```bash
+python3.11 scripts/render_notes.py examples/prob_4_4.py out.jpg --profile HN01 --seed 21
+```
+
+首个配置 HN01（自然学生手写）把现有引擎的低频位移、轻微缩放、行级起伏、字距和墨色变化参数集中到 profiles/HN01.json。默认参数与原引擎保持一致，避免新配置改变现有输出风格。
+
+新增风格时复制一份 JSON 配置并使用新的 ID。字形变体选择器目前提供基础接口；原创字形资产会在后续阶段逐套制作，不把简单旋转或模糊当作字形变体。
 
 ## 用作 Agent Skill
 

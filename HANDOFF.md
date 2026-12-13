@@ -124,3 +124,19 @@ for n in ['Phi','Sigma','rho','lambda','varepsilon','to','approx','leq','sum','i
 "
 # 期望：全部是 HWKalam。若出现 Cmr10 / Cmmi10 / Cmsy10 就是回退到印刷体了。
 ```
+
+
+---
+
+## 七、自然手写配置引擎进展（2026-12-13）
+
+首个开发分支 feat/natural-writing-hn01 引入：
+
+- profiles/HN01.json：集中管理现有自然学生手写参数，默认值沿用当前已验证参数。
+- scripts/writer_profile.py：配置读取、参数校验、配置列表、稳定种子派生。
+- scripts/glyph_variants.py：按字符管理字形变体选择的基础接口，避免同一字符连续使用同一变体；当前尚未附带原创变体图像资产。
+- scripts/hw_engine.py：通过 profile 参数读取低频位移、缩放、墨色、行级起伏和字距配置；默认 HN01 不改变原有随机调用顺序。
+- scripts/render_notes.py：增加 --profile HN01。
+- tests/ 与 GitHub Actions：增加配置/变体单测及固定 seed 渲染一致性检查。
+
+继续开发时必须遵守本文件第三、四节的禁用路线与视觉自检要求。此阶段不宣称已制作完成原创 TTF 字体，也不承诺任何 AI 检测结果。
