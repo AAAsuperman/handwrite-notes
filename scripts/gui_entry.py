@@ -115,25 +115,36 @@ def _is_pure_formula(s):
     return bool(_LATEX_CMD.search(s)) and not re.search(r'[\u4e00-\u9fff]', s)
 
 
-# 中文（含常用全角标点）作为分隔符，把一行切成「中文段 / 非中文段」
-_MIX_SPLIT = re.compile(r'([\u4e00-\u9fff【】「」『』｜，。：；、（）！？～《》\s]+)')
+# 中文或全角标点可以分隔文字和裸公式。花括号里的内容属于公式参数。
+_TEXT_BOUNDARY = re.compile(r'[一-鿿【】「」『』｜，。：；、（）！？～《》]')
 
 
-def _wrap_latex_in_mixed(s):
-    """把「中文 + 裸 LaTeX 命令」的行转成混排行 m。
+def _wrap_latex_in_mixed(source):
+    parts = []
+    depth = start = index = 0
 
-    例如 ⑤【高数｜麦克劳林 \\ln(1+x)】 -> ⑤【高数｜麦克劳林 $\\ln(1+x)$】
-    中文走手写中文字体，公式段走公式排版器，两边都不会变成缺字方框。
-    """
-    out = []
-    for part in _MIX_SPLIT.split(s):
-        if not part:
-            continue
-        if _LATEX_CMD.search(part):
-            out.append('$' + _normalize_latex(part) + '$')
+    def append(fragment):
+        if _LATEX_CMD.search(fragment):
+            parts.append('$' + _normalize_latex(fragment) + '$')
         else:
-            out.append(part)
-    return ''.join(out)
+            parts.append(fragment)
+
+    while index < len(source):
+        ch = source[index]
+        if ch == '\\' and index + 1 < len(source):
+            index += 2
+            continue
+        if ch == '{':
+            depth += 1
+        elif ch == '}' and depth:
+            depth -= 1
+        elif not depth and _TEXT_BOUNDARY.fullmatch(ch):
+            append(source[start:index])
+            parts.append(ch)
+            start = index + 1
+        index += 1
+    append(source[start:])
+    return ''.join(parts)
 
 
 def parse_text(text):

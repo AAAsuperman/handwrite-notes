@@ -477,6 +477,10 @@ def _bigop(op, sub, sup, size, rng, limits_below=True):
 _STRUCT = {'frac', 'sqrt', 'left', 'right', 'sum', 'lim', 'prod', 'int',
            'quad', 'qquad', 'widetilde', 'overline'}
 _WRAP = {'mathrm', 'text', 'mathbf', 'mathit', 'operatorname', 'mathsf'}
+class FormulaSyntaxError(ValueError):
+    """A formula could not be read without changing its meaning."""
+
+
 _BIG = {'sum': r'\sum', 'lim': r'\lim', 'prod': r'\prod', 'int': r'\int'}
 
 
@@ -512,9 +516,11 @@ def _parse_seq(s, i, size, rng, stop=None):
                 i += 2
                 continue
             if name in _WRAP:
-                k = s.index('{', j)
+                k = _skip_space(s, j)
+                if k >= n or s[k] != '{':
+                    raise FormulaSyntaxError(f'命令 {s[i:j]} 缺少 {{内容}}。')
                 e = _match_brace(s, k)
-                frag.append(s[i:e + 1])
+                frag.append(s[i:j] + s[k:e + 1])
                 i = e + 1
                 continue
             if name == 'frac':
@@ -545,6 +551,9 @@ def _parse_seq(s, i, size, rng, stop=None):
                 continue
             if name == 'left':
                 flush()
+                j = _skip_space(s, j)
+                if j >= n:
+                    raise FormulaSyntaxError(r'命令 \left 缺少括号或分隔符。')
                 lch = s[j]
                 i = j + 1
                 inner, i = _parse_seq(s, i, size, rng, stop='right')
@@ -592,21 +601,32 @@ def _parse_seq(s, i, size, rng, stop=None):
     return items, i
 
 
+def _skip_space(s, i):
+    while i < len(s) and s[i].isspace():
+        i += 1
+    return i
+
+
 def _match_brace(s, k):
-    """s[k] == '{'，返回配对 '}' 的下标。"""
-    d = 0
-    for i in range(k, len(s)):
+    depth = 0
+    i = k
+    while i < len(s):
+        if s[i] == '\\' and i + 1 < len(s):
+            i += 2
+            continue
         if s[i] == '{':
-            d += 1
+            depth += 1
         elif s[i] == '}':
-            d -= 1
-            if d == 0:
+            depth -= 1
+            if not depth:
                 return i
-    return len(s) - 1
+        i += 1
+    raise FormulaSyntaxError('公式缺少右花括号 }。')
 
 
 def _group(s, i, size, rng):
     """读一个 {...} 或单个 token -> Box。"""
+    i = _skip_space(s, i)
     if i < len(s) and s[i] == '{':
         items, j = _parse_seq(s, i + 1, size, rng, stop='}')
         return _hbox(items, size, rng), j
@@ -691,7 +711,11 @@ def render_formula(tex, size, rng, warp=0.55):
         body = body[:-1]
     body = _strip_garbage(body)
     body = _downgrade(body)
-    items, _ = _parse_seq(body, 0, size, rng)
+    try:
+        items, _ = _parse_seq(body, 0, size, rng)
+    except FormulaSyntaxError as exc:
+        excerpt = body[:100] + ('…' if len(body) > 100 else '')
+        raise FormulaSyntaxError(f'{exc}\n公式片段：{excerpt}') from exc
     box = _hbox(items, size, rng)
     pad = int(size * 1.4)
     W = int(box.w + pad * 2)

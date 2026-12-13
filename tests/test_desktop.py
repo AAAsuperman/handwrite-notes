@@ -4,7 +4,7 @@ import tkinter as tk
 from unittest.mock import patch
 from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from gui_entry import App, export_images, make_writer, scan_garbage
+from gui_entry import App, export_images, make_writer, parse_text, scan_garbage
 
 
 class DesktopWorkflow(unittest.TestCase):
@@ -101,6 +101,25 @@ class DesktopWorkflow(unittest.TestCase):
             self.assertEqual(picker.call_args.kwargs['initialfile'], '课程笔记.png')
             self.assertEqual(Path(picker.call_args.kwargs['initialdir']), destination.parent)
             self.assertEqual(app.out.get(), str(destination))
+
+    def test_mixed_formulas_keep_command_arguments_together(self):
+        text = r'结果：\Rightarrow \mathrm {cov}(X,Y)=0，不相关。' + '\n' + r'令 \text{原点}=\boldsymbol{0}。'
+        lines = parse_text(text)
+        self.assertIn(r'\mathrm {cov}', lines[0][1])
+        self.assertIn(r'\mathrm{原点}', lines[1][1])
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp, '公式.png')
+            export_images(make_writer(lines), target, paginate=True, replace=True)
+            with Image.open(target) as image:
+                image.verify()
+
+    def test_unfinished_formula_explains_missing_argument(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp, '公式.png')
+            with self.assertRaisesRegex(ValueError, r'命令 .* 缺少 \{内容\}'):
+                export_images(make_writer(parse_text(r'$\mathrm$')), target,
+                              paginate=True, replace=True)
+            self.assertFalse(target.exists())
 
     def test_batch_keeps_inputs_and_generates_two_pngs(self):
         with tempfile.TemporaryDirectory() as temp, patch('gui_entry.messagebox.showerror') as error:
