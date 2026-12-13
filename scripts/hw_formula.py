@@ -477,8 +477,13 @@ def _bigop(op, sub, sup, size, rng, limits_below=True):
 _STRUCT = {'frac', 'sqrt', 'left', 'right', 'sum', 'lim', 'prod', 'int',
            'quad', 'qquad', 'widetilde', 'overline'}
 _WRAP = {'mathrm', 'text', 'mathbf', 'mathit', 'operatorname', 'mathsf'}
+_SINGLE_TOKEN_WRAP = {'mathrm', 'mathbf', 'mathit', 'mathsf'}
+
+
 class FormulaSyntaxError(ValueError):
     """A formula could not be read without changing its meaning."""
+
+    source_span = None
 
 
 _BIG = {'sum': r'\sum', 'lim': r'\lim', 'prod': r'\prod', 'int': r'\int'}
@@ -517,11 +522,16 @@ def _parse_seq(s, i, size, rng, stop=None):
                 continue
             if name in _WRAP:
                 k = _skip_space(s, j)
-                if k >= n or s[k] != '{':
+                if k < n and s[k] == '{':
+                    e = _match_brace(s, k)
+                    frag.append(s[i:j] + s[k:e + 1])
+                    i = e + 1
+                elif k < n and name in _SINGLE_TOKEN_WRAP and s[k].isalnum():
+                    # TeX allows one token without braces: \mathrm dx = \mathrm{d}x.
+                    frag.append(s[i:j] + '{' + s[k] + '}')
+                    i = k + 1
+                else:
                     raise FormulaSyntaxError(f'命令 {s[i:j]} 缺少 {{内容}}。')
-                e = _match_brace(s, k)
-                frag.append(s[i:j] + s[k:e + 1])
-                i = e + 1
                 continue
             if name == 'frac':
                 flush()

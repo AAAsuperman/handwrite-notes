@@ -147,7 +147,7 @@ def _wrap_latex_in_mixed(source):
     return ''.join(parts)
 
 
-def parse_text(text):
+def parse_text(text, *, source_spans=None):
     """把用户直接输入的文字解析成 (kind, text) 列表。
 
     规则（每行一条）：
@@ -160,11 +160,13 @@ def parse_text(text):
 
     连续的多行公式环境（\\begin...\\end 或含 & \\ 的行）会合并成一个公式块。
     """
-    raw_lines = text.splitlines()
+    raw_lines = text.split("\n")
     lines = []
     i = 0
     while i < len(raw_lines):
         s = raw_lines[i].strip()
+        if source_spans is not None:
+            source_spans.append((i + 1, i + 1))
         if not s:
             lines.append(('gap', ''))
             i += 1
@@ -203,6 +205,8 @@ def parse_text(text):
                     break
             joined = ' '.join(block)
             lines.append(('f', '$' + _normalize_latex(joined) + '$'))
+            if source_spans is not None:
+                source_spans[-1] = (i + 1, j)
             i = j
             continue
 
@@ -220,15 +224,15 @@ def parse_text(text):
     return lines
 
 
-def make_writer(lines, seed=21, width=1650, wrap=26, style=None):
+def make_writer(lines, seed=21, width=1650, wrap=26, style=None, *, source_spans=None):
     st = style or {}
     writer = Handwriter(page_w=width, margin_l=120, margin_r=100, seed=seed, wrap_chars=wrap,
                         cjk_font=st.get('font'), ink=st.get('ink'), paper=st.get('paper'),
                         font_scale=st.get('font_scale', 1.0), line_gap=st.get('line_gap', 1.0),
                         char_gap=st.get('char_gap', 1.0), paper_pattern=st.get('pattern', '空白纸'),
                         weight=st.get('weight', 0), jitter=st.get('jitter', True))
-    for kind, text in lines:
-        writer.add(kind, text)
+    for index, (kind, text) in enumerate(lines):
+        writer.add(kind, text, source_span=source_spans[index] if source_spans is not None else None)
     return writer
 
 
@@ -855,6 +859,8 @@ class App:
         if self.go_btn.instate(['disabled']):
             return
         mode = self.nb.index('current')
+        source_snapshot = None
+        spans = None
         ext = '.' + self.kind.get().lower()
         try:
             seed = int(self.seed.get())
@@ -883,7 +889,9 @@ class App:
                             '已在正文标红。是否跳过异常字符继续生成？', default='no'):
                         self.show_issues()
                         return
-                lines = parse_text(raw.strip())
+                source_snapshot = raw
+                spans = []
+                lines = parse_text(raw, source_spans=spans)
                 if not lines:
                     raise ValueError('没有可生成的内容。')
                 jobs = [(destination, lines, None)]
@@ -921,6 +929,7 @@ class App:
         def work():
             outputs = []
             errors = []
+            failed_span = None
             for index, (target, lines, source) in enumerate(jobs, 1):
                 try:
                     self.render_events.put(('progress', f'正在渲染 {index}/{len(jobs)}'))
@@ -931,11 +940,17 @@ class App:
                             raise ValueError('文本为空。')
                     if lines is None:
                         lines = read_spec(source)
-                    writer = make_writer(lines, seed=seed, width=width, style=style)
+                    writer = make_writer(lines, seed=seed, width=width, style=style, source_spans=spans)
                     outputs.extend(export_images(writer, target, paginate, replace=(mode != 2)))
                 except Exception as exc:
-                    errors.append(f'{target.name}：{exc}')
-            self.render_events.put(('done', (outputs, errors, preview)))
+                    span = getattr(exc, 'source_span', None)
+                    location = ''
+                    if span:
+                        first, last = span
+                        location = f'第 {first} 行：' if first == last else f'第 {first} 至 {last} 行的公式块：'
+                        failed_span = failed_span or span
+                    errors.append(f'{target.name}：{location}{exc}')
+            self.render_events.put(('done', (outputs, errors, preview, failed_span, source_snapshot)))
 
         threading.Thread(target=work, daemon=True).start()
         self.root.after(60, self.poll_render)
@@ -952,7 +967,7 @@ class App:
                 continue
             self.go_btn.configure(state='normal', text='生成手写笔记')
             self.preview_btn.configure(state='disabled' if self.nb.index('current') == 2 else 'normal')
-            outputs, errors, preview = data
+            outputs, errors, preview, failed_span, snapshot = data
             if outputs:
                 path, (width, height) = outputs[-1]
                 if preview:
@@ -965,7 +980,16 @@ class App:
                     self.status.set(f'已保存 {len(outputs)} 张 · {location}')
             if errors:
                 self.status.set(f'已保存 {len(outputs)} 张，{len(errors)} 项失败。')
-                messagebox.showerror('渲染失败', '\n'.join(errors[:8]))
+                if failed_span and self.textbox.get('1.0', 'end-1c') == snapshot:
+                    first, last = failed_span
+                    self.nb.select(0)
+                    self.textbox.tag_remove('current_issue', '1.0', 'end')
+                    self.textbox.tag_add('current_issue', f'{first}.0', f'{last}.end')
+                    self.textbox.mark_set('insert', f'{first}.0')
+                    self.textbox.see(f'{first}.0')
+                    self.textbox.focus_set()
+                    self._schedule_editor()
+                messagebox.showerror('渲染失败', '\n'.join(errors[:8]), parent=self.root)
             return
 
 

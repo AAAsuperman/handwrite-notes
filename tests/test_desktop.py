@@ -121,6 +121,33 @@ class DesktopWorkflow(unittest.TestCase):
                               paginate=True, replace=True)
             self.assertFalse(target.exists())
 
+    def test_unbraced_differentials_export_without_user_edits(self):
+        note = ('算出：\n'
+                r'E(X)=\iint_G x\cdot\dfrac{1}{\pi}\mathrm dx\mathrm dy\to\mathrm{奇函数}=0' '\n'
+                r'E(Y)=\iint_G y\cdot\dfrac{1}{\pi}\mathrm dx\mathrm dy=0' '\n'
+                r'E(XY)=\iint_G xy\cdot\dfrac{1}{\pi}\mathrm dx\mathrm dy=0')
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp, '积分笔记.png')
+            export_images(make_writer(parse_text(note)), target, paginate=True, replace=True)
+            with Image.open(target) as image:
+                image.verify()
+
+    def test_formula_error_reports_and_highlights_editor_line(self):
+        app = self.app
+        app.nb.select(0)
+        self.root.update()
+        app.textbox.delete('1.0', 'end')
+        app.textbox.insert('1.0', '\n  标题\n\n正文 $\\mathrm$\n下一行')
+        app.kind.set('PNG')
+        with tempfile.TemporaryDirectory() as temp, patch('gui_entry.messagebox.showerror') as error:
+            app.out.set(str(Path(temp, '无效笔记.png')))
+            app.go()
+            self.wait_render()
+            self.assertIn('第 4 行', error.call_args.args[1])
+            self.assertEqual(app.textbox.index('insert'), '4.0')
+            self.assertEqual(str(app.textbox.tag_ranges('current_issue')[0]), '4.0')
+            self.assertFalse(Path(app.out.get()).exists())
+
     def test_batch_keeps_inputs_and_generates_two_pngs(self):
         with tempfile.TemporaryDirectory() as temp, patch('gui_entry.messagebox.showerror') as error:
             app = self.app

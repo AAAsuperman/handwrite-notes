@@ -381,6 +381,16 @@ def wrap(text, n):
 
 
 # ----------------------------- 页面 -----------------------------
+def _at_source(span, draw, *args, **kwargs):
+    from hw_formula import FormulaSyntaxError
+    try:
+        return draw(*args, **kwargs)
+    except FormulaSyntaxError as exc:
+        if span is not None:
+            exc.source_span = span
+        raise
+
+
 class Handwriter:
     """按行类型累积内容，最后渲染成一张图。
 
@@ -413,31 +423,33 @@ class Handwriter:
         self.line_gap = line_gap
         self.char_gap = char_gap
         self.lines = []
+        self.source_spans = []
 
-    def add(self, kind, text=''):
+    def add(self, kind, text='', *, source_span=None):
         self.lines.append((kind, text))
+        self.source_spans.append(source_span)
         return self
 
     # ---- 排版规划 ----
     def _plan(self):
         plan = []
-        for kind, text in self.lines:
+        for (kind, text), span in zip(self.lines, self.source_spans):
             if kind in ('f', 'gap', 'h'):
-                plan.append((kind, text))
+                plan.append((kind, text, span))
             elif kind == 't':
                 for seg in wrap(text, self.wrap_chars):
-                    plan.append(('t', seg))
+                    plan.append(('t', seg, span))
             else:
                 # 混排行不自动折行（公式片段不能拆），超宽由渲染时缩放兜底
-                plan.append((kind, text))
+                plan.append((kind, text, span))
         return plan
 
     def _row_heights(self, plan):
         """Bounds include the actual baseline advance and spacing in render()."""
         g = self.line_gap
-        for kind, text in plan:
+        for kind, text, span in plan:
             if kind == 'f':
-                a = formula_alpha(text, self.fs['f'], random.Random(1), warp=0)
+                a = _at_source(span, formula_alpha, text, self.fs['f'], random.Random(1), warp=0)
                 height = a.shape[0]
                 if a.shape[1] > self.maxw:
                     height = max(2, int(height * self.maxw / a.shape[1]))
@@ -481,7 +493,7 @@ class Handwriter:
             draw_paper_pattern(page, self.paper_pattern, self.paper)
         y = 70
         last_bottom = 0
-        for kind, text in plan:
+        for kind, text, span in plan:
             if kind == 'gap':
                 y += self.LH['gap'] * g
                 last_bottom = y
@@ -505,14 +517,14 @@ class Handwriter:
                               font_path=self.cjk_font, char_gap=self.char_gap,
                           weight=self.weight, jitter=self.jitter)
                 else:
-                    draw_mixed(page, x, base, text, rng, self.fs['m'], color=self.ink,
+                    _at_source(span, draw_mixed, page, x, base, text, rng, self.fs['m'], color=self.ink,
                                font_path=self.cjk_font, char_gap=self.char_gap,
                           weight=self.weight, jitter=self.jitter)
                 last_bottom = base + self.fs[kind] * 0.20
                 y = last_bottom + int(50 * g) + rng.uniform(-0.8, 0.8)
                 continue
             # 整行公式
-            a = formula_alpha(text, self.fs['f'], rng, warp=0.55 if self.jitter else 0)
+            a = _at_source(span, formula_alpha, text, self.fs['f'], rng, warp=0.55 if self.jitter else 0)
             if a.shape[1] > self.maxw:
                 s = self.maxw / a.shape[1]
                 a = cv2.resize(a, (self.maxw, max(2, int(a.shape[0] * s))),
