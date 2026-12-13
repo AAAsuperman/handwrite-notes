@@ -141,3 +141,22 @@ Python 3.11，`pillow` `numpy` `opencv-python` `matplotlib` `fonttools`
 ## License
 
 MIT
+
+## Windows 桌面版
+
+运行 `python scripts/gui_entry.py`。新版采用蓝色羽毛图标，左侧是导航，中间是带行号的正文编辑区，右侧可选字体、纸张与墨色。检测到异常字符时，可在编辑器上方点「检查异常字符」查看行、列和 Unicode 编码，选择一项即可跳到正文对应位置。
+
+- 「预览效果」使用当前设置即时生成预览，不覆盖已保存的图片。
+- 支持 PNG/JPG、三档画布宽度、横线/方格/空白/点阵纸。
+- 「批量生成」读取多个 UTF-8 TXT 文件，每个文件输出一张图。选择独立的输出目录可避免同名冲突。
+- 「字体管理」可在当前会话导入 TTF、OTF、TTC 文件。EXE 内含 5 款正文字体。
+
+Windows x64 构建：
+
+```powershell
+python -m pip install -r requirements.txt pyinstaller
+.\build_exe.bat
+python -m unittest discover -s tests -v
+```
+
+输出为 `dist/HandwriteNotes-win-x64.exe`。打包只收录界面使用的字体和图标，并省去 OpenCV 的视频插件。旧版可从 GitHub Releases 的 `v2.0.1-gui` 下载。

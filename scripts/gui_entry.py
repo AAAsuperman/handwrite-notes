@@ -5,7 +5,7 @@ import queue
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageTk
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -18,12 +18,12 @@ from hw_engine import Handwriter
 from render_notes import load_spec
 
 # ---- 视觉主题 ----
-C_BG = '#eef2f8'          # 窗口底色
+C_BG = '#f2f6fc'          # 窗口底色
 C_CARD = '#ffffff'        # 卡片白
-C_PRIMARY = '#2d7ff9'     # 主色（蓝）
+C_PRIMARY = '#1769e8'     # 主色（蓝）
 C_PRIMARY_D = '#1f63d6'
 C_ACCENT = '#7a4fd6'      # 强调（紫）
-C_TEXT = '#22303f'        # 正文
+C_TEXT = '#142744'        # 正文
 C_SUB = '#6b7a8d'         # 次要文字
 C_LINE = '#dce4ef'        # 分隔线
 C_OK = '#1aa06d'
@@ -62,7 +62,7 @@ PAPERS = [
     ('暖白（默认）', (253, 252, 248)),
     ('纯白', (255, 255, 255)),
     ('米黄护眼', (246, 241, 222)),
-    ('淡蓝格子底', (238, 244, 250)),
+    ('淡蓝', (238, 244, 250)),
 ]
 # (显示名, 墨色 RGB)
 INKS = [
@@ -218,7 +218,8 @@ def do_render(lines, out_path, seed=21, width=1650, wrap=26, progress=None, styl
     hw = Handwriter(page_w=width, margin_l=120, margin_r=100, seed=seed, wrap_chars=wrap,
                     cjk_font=st.get('font'), ink=st.get('ink'), paper=st.get('paper'),
                     font_scale=st.get('font_scale', 1.0), line_gap=st.get('line_gap', 1.0),
-                    char_gap=st.get('char_gap', 1.0))
+                    char_gap=st.get('char_gap', 1.0), paper_pattern=st.get('pattern', '空白纸'),
+                    weight=st.get('weight', 0), jitter=st.get('jitter', True))
     for kind, text in lines:
         hw.add(kind, text)
     say('渲染中（复杂公式可能要几秒）...')
@@ -249,10 +250,10 @@ def scan_garbage(text):
     mathtext 会画成带斜线方框的兼容区/部首区字符。这两类都会被自动跳过。
     """
     bad = []
-    for lineno, line in enumerate(text.splitlines(), 1):
-        for ch in line:
+    for lineno, line in enumerate(text.split('\n'), 1):
+        for column, ch in enumerate(line, 1):
             if he.is_bad_char(ch):
-                bad.append((lineno, ch))
+                bad.append((lineno, column, ch))
     return bad
 
 
@@ -285,187 +286,369 @@ class App:
         self.root = root
         self.render_events = queue.SimpleQueue()
         self.last_output = None
+        self.batch_paths = ()
+        self.history = []
+        self.issues = []
+        self.editor_update = None
+        self.preview_folder = tempfile.TemporaryDirectory(prefix='handwrite-preview-')
+        self.font_paths = {label.split('（')[0]: Path(_font_dir(), file) for label, file in FONTS}
+
         root.title('手写笔记生成器')
-        root.geometry('880x900')
-        root.minsize(760, 720)
+        root.geometry(f'{min(1320, root.winfo_screenwidth() - 48)}x{min(830, root.winfo_screenheight() - 105)}')
+        root.minsize(990, 620)
         root.configure(bg=C_BG)
         self._init_style()
+        assets = Path(getattr(sys, '_MEIPASS', Path(HERE).parent), 'assets')
+        self.brand_image = tk.PhotoImage(file=str(assets / 'feather.png'))
+        root.iconphoto(True, self.brand_image)
+        if sys.platform == 'win32':
+            icon = str(assets / 'feather.ico')
+            root.iconbitmap(default=icon)
+            root.iconbitmap(icon)
 
-        # ===== 顶部标题栏 =====
-        head = tk.Frame(root, bg=C_PRIMARY, height=76)
-        head.pack(side='top', fill='x')
-        head.pack_propagate(False)
-        tk.Label(head, text='✍  手写笔记生成器', font=(FONT, 18, 'bold'),
-                 bg=C_PRIMARY, fg='white').pack(side='left', padx=24)
-        tk.Label(head, text='把文字和公式，写成一张手写风格的图片',
-                 font=(FONT, 10), bg=C_PRIMARY, fg='#dbe9ff').pack(side='left', padx=4)
+        top = tk.Frame(root, bg='#e8f1ff', padx=22, pady=10)
+        top.pack(fill='x')
+        tk.Label(top, image=self.brand_image, bg='#e8f1ff').pack(side='left')
+        tk.Label(top, text='手写笔记生成器', font=(FONT, 20, 'bold'),
+                 fg=C_TEXT, bg='#e8f1ff').pack(side='left', padx=8)
+        main = tk.Frame(root, bg=C_BG)
+        main.pack(fill='both', expand=True)
+        rail = tk.Frame(main, bg='#eaf2ff', width=150, padx=10, pady=14)
+        rail.pack(side='left', fill='y')
+        rail.pack_propagate(False)
+        workspace = tk.Frame(main, bg=C_BG, padx=14, pady=10)
+        workspace.pack(fill='both', expand=True)
+        self.nb = ttk.Notebook(workspace)
+        output = self._card(workspace, '输出设置')
+        output.pack(side='bottom', fill='x', pady=(8, 0))
+        options = tk.Frame(workspace, bg=C_BG, width=345)
+        options.pack(side='right', fill='y', padx=(12, 0))
+        self.nb.pack(side='left', fill='both', expand=True)
+        direct, spec, batch = (tk.Frame(self.nb, bg=C_CARD, padx=12, pady=9) for _ in range(3))
+        for tab, title in ((direct, '直接写字'), (spec, 'spec 文件'), (batch, '批量生成')):
+            self.nb.add(tab, text=title)
 
-        # ===== 底部：操作按钮 + 状态栏（先 pack 保证永远可见）=====
-        bottom = tk.Frame(root, bg=C_BG)
-        bottom.pack(side='bottom', fill='x', padx=22, pady=(2, 14))
-        self.go_btn = tk.Button(bottom, text='生成图片', command=self.go,
-                                bg=C_PRIMARY, fg='white', activebackground=C_PRIMARY_D,
-                                activeforeground='white', font=(FONT, 13, 'bold'),
-                                relief='flat', height=2, cursor='hand2')
-        self.go_btn.pack(fill='x')
-        self.preview_btn = ttk.Button(bottom, text='预览最近生成的图片',
-                                      command=self.show_preview, state='disabled')
-        self.preview_btn.pack(anchor='e', pady=(6, 0))
-        self.status = tk.StringVar(value='就绪 · 在上面写点内容，点「生成图片」即可')
-        tk.Label(bottom, textvariable=self.status, font=(FONT, 9), fg=C_SUB,
-                 bg=C_BG, anchor='w').pack(fill='x', pady=(6, 0))
-
-        # ===== 公共设置区 =====
-        common = tk.Frame(root, bg=C_BG)
-        common.pack(side='bottom', fill='x', padx=22, pady=(2, 6))
-
-        # 输出设置
-        out_box = ttk.LabelFrame(common, text=' 输出设置 ', padding=(10, 6))
-        out_box.pack(fill='x')
-        f2 = tk.Frame(out_box, bg=C_CARD); f2.pack(fill='x')
-        tk.Label(f2, text='图片保存为', font=(FONT, 10), bg=C_CARD, fg=C_TEXT,
-                 width=10, anchor='w').pack(side='left')
-        self.out = tk.StringVar()
-        tk.Entry(f2, textvariable=self.out, font=(FONT, 10), relief='solid',
-                 bd=1, highlightthickness=0).pack(side='left', fill='x', expand=True, ipady=3)
-        tk.Button(f2, text='浏览…', command=self.pick_out, font=(FONT, 9),
-                  relief='flat', bg='#eaf1fc', fg=C_PRIMARY_D,
-                  activebackground='#dbe8fb', cursor='hand2').pack(side='left', padx=6)
-        f3 = tk.Frame(out_box, bg=C_CARD); f3.pack(fill='x', pady=(6, 0))
-        tk.Label(f3, text='seed', font=(FONT, 10), bg=C_CARD, fg=C_TEXT,
-                 width=10, anchor='w').pack(side='left')
-        self.seed = tk.StringVar(value='21')
-        tk.Entry(f3, textvariable=self.seed, font=(FONT, 10), width=8, relief='solid',
-                 bd=1, highlightthickness=0).pack(side='left', ipady=3)
-        tk.Label(f3, text='同一个数字两次生成完全一样；换数字就是「再写一遍」',
-                 font=(FONT, 9), bg=C_CARD, fg=C_SUB).pack(side='left', padx=10)
-        tk.Label(out_box, text='不填文件名时，默认存到 exe 同目录的「手写笔记.jpg」',
-                 font=(FONT, 9), bg=C_CARD, fg=C_SUB).pack(anchor='w', pady=(6, 0))
-
-        # 样式选项
-        box = ttk.LabelFrame(common, text=' 样式选项 ', padding=(10, 6))
-        box.pack(fill='x', pady=(8, 0))
-        r1 = tk.Frame(box, bg=C_CARD); r1.pack(fill='x', pady=(2, 4))
-        self.font_var = self._combo(r1, '字体', [f[0] for f in FONTS], 0, 26, 6)
-        self.size_var = self._combo(r1, '字号', [s[0] for s in SIZES], 1, 15, 8)
-        r2 = tk.Frame(box, bg=C_CARD); r2.pack(fill='x')
-        self.space_var = self._combo(r2, '间距', [s[0] for s in SPACING], 1, 10, 6)
-        self.paper_var = self._combo(r2, '纸张', [p[0] for p in PAPERS], 0, 14, 8)
-        self.ink_var = self._combo(r2, '墨色', [i[0] for i in INKS], 0, 12, 8)
-
-        # ===== 中间：两个标签页 =====
-        nb = ttk.Notebook(root)
-        nb.pack(side='top', fill='both', expand=True, padx=22, pady=(12, 6))
-        tab_text = tk.Frame(nb, bg=C_CARD)
-        tab_spec = tk.Frame(nb, bg=C_CARD)
-        nb.add(tab_text, text='  直接写字（推荐）  ')
-        nb.add(tab_spec, text='  spec 文件（高级）  ')
-        self.nb = nb
-
-        # ---- 页1：直接写字 ----
-        tip = tk.Frame(tab_text, bg='#f0f6ff')
-        tip.pack(fill='x', padx=12, pady=(12, 6))
-        tk.Label(tip, text='每行写一句  ·  # 开头 = 标题  ·  公式用 $…$ 包住或直接粘 LaTeX  ·  空行 = 空一行',
-                 font=(FONT, 10), bg='#f0f6ff', fg=C_PRIMARY_D,
-                 justify='left', anchor='w', wraplength=780).pack(fill='x', padx=12, pady=8)
-
-        bar = tk.Frame(tab_text, bg=C_CARD); bar.pack(fill='x', padx=12, pady=(0, 4))
-        tk.Button(bar, text='填入示例', command=self.fill_demo, font=(FONT, 9),
-                  relief='flat', bg='#eaf1fc', fg=C_PRIMARY_D, cursor='hand2').pack(side='left')
-        tk.Button(bar, text='清空', command=self.clear_text, font=(FONT, 9),
-                  relief='flat', bg='#f2f4f8', fg=C_SUB, cursor='hand2').pack(side='left', padx=6)
-        tk.Label(bar, text='复制粘贴内容若出现 □ 方框会被自动跳过（乱码已丢失，无法还原）',
-                 font=(FONT, 9), bg=C_CARD, fg=C_SUB).pack(side='left', padx=8)
-
-        tf = tk.Frame(tab_text, bg=C_LINE, relief='solid', bd=1)
-        tf.pack(fill='both', expand=True, padx=12, pady=(2, 12))
-        self.textbox = tk.Text(tf, font=(FONT, 12), wrap='word', undo=True,
-                               relief='flat', bd=0, padx=12, pady=10,
-                               bg='#fffefb', fg=C_TEXT, insertbackground=C_PRIMARY,
-                               spacing1=3, spacing3=3)
-        sb = ttk.Scrollbar(tf, command=self.textbox.yview)
-        self.textbox.configure(yscrollcommand=sb.set)
-        sb.pack(side='right', fill='y')
-        self.textbox.pack(side='left', fill='both', expand=True)
-        self.textbox.insert('1.0', '# 我的手写笔记\n今天天气很好，来写几行字试试。\n公式：$E=mc^2$\n')
-
-        # ---- 页2：spec 文件 ----
-        spec_intro = tk.Frame(tab_spec, bg='#f0f6ff')
-        spec_intro.pack(fill='x', padx=12, pady=(12, 6))
-        tk.Label(spec_intro,
-                 text=('spec 文件 = 用记事本写的一个「内容清单」，每行是 (类型, 内容)：\n'
-                       '    h 标题   t 正文   m 文字+公式混排   f 整行公式   gap 空一行\n'
-                       '它适合精确控制每一行；平时用「直接写字」页就够了。'),
-                 font=(FONT, 10), bg='#f0f6ff', fg=C_PRIMARY_D,
-                 justify='left', anchor='w').pack(fill='x', padx=12, pady=8)
-
-        gen = tk.Frame(tab_spec, bg=C_CARD); gen.pack(fill='x', padx=12, pady=(2, 4))
-        tk.Button(gen, text='① 一键生成 spec 模板文件', command=self.make_template,
-                  font=(FONT, 10, 'bold'), relief='flat', bg=C_ACCENT, fg='white',
-                  activebackground='#6640bd', cursor='hand2', padx=10).pack(side='left', ipady=4)
-        tk.Label(gen, text='在 exe 同目录生成「我的模板.py」，用记事本打开改内容即可',
-                 font=(FONT, 9), bg=C_CARD, fg=C_SUB).pack(side='left', padx=10)
-
-        f1 = tk.Frame(tab_spec, bg=C_CARD); f1.pack(fill='x', padx=12, pady=8)
-        tk.Label(f1, text='spec 文件', font=(FONT, 10), bg=C_CARD, fg=C_TEXT,
-                 width=10, anchor='w').pack(side='left')
+        self.status = tk.StringVar(value='输入正文或填入示例，即可预览。')
+        self.out = tk.StringVar(value=str(Path.home() / '手写笔记.png'))
         self.spec = tk.StringVar()
-        tk.Entry(f1, textvariable=self.spec, font=(FONT, 10), relief='solid',
-                 bd=1, highlightthickness=0).pack(side='left', fill='x', expand=True, ipady=3)
-        tk.Button(f1, text='浏览…', command=self.pick_spec, font=(FONT, 9),
-                  relief='flat', bg='#eaf1fc', fg=C_PRIMARY_D, cursor='hand2').pack(side='left', padx=6)
+        self.seed = tk.StringVar(value='21')
+        self.jitter = tk.BooleanVar(value=True)
+        self.in_batch = False
+        self.single_output = self.out.get()
+        self.batch_output = str(Path.home())
+        self.counts = tk.StringVar()
+        self.issue_text = tk.StringVar()
+        self.batch_status = tk.StringVar(value='尚未选择文本文件')
+        self.kind = tk.StringVar(value='PNG')
+        self.resolution = tk.StringVar(value='高 · 1650 px')
 
-        tk.Button(tab_spec, text='② 或者直接「用附带的示例试一下」', command=self.use_example,
-                  font=(FONT, 10), relief='flat', bg='#f2f4f8', fg=C_TEXT,
-                  cursor='hand2', padx=10).pack(anchor='w', padx=12, pady=(2, 4), ipady=4)
+        for i, (caption, action) in enumerate([
+            ('快速生成', lambda: self.nb.select(0)), ('字体管理', self.choose_font),
+            ('样式模板', self.choose_style), ('纸张背景', lambda: self.paper_combo.focus_set()),
+            ('批量生成', lambda: self.nb.select(2)), ('生成记录', self.show_history),
+            ('设置', lambda: self.seed_entry.focus_set()),
+        ]):
+            button = ttk.Button(rail, text=caption, command=action,
+                                style='RailOn.TButton' if not i else 'Rail.TButton')
+            button.pack(fill='x', pady=3)
+        tk.Label(rail, text='HANDWRITE NOTES', font=('Segoe UI', 8, 'bold'),
+                 fg=C_SUB, bg='#eaf2ff').pack(side='bottom', pady=8)
 
-        code = tk.Frame(tab_spec, bg='#f7f9fc', relief='solid', bd=1)
-        code.pack(fill='both', expand=True, padx=12, pady=(10, 12))
-        tk.Label(code, text='spec 模板长这样（.py）：', font=(FONT, 9, 'bold'),
-                 bg='#f7f9fc', fg=C_SUB, anchor='w').pack(fill='x', padx=10, pady=(8, 2))
-        demo = ("LINES = [\n"
-                "    ('h', '我的手写笔记'),           # 标题\n"
-                "    ('t', '今天来写几行字试试。'),    # 正文\n"
-                "    ('m', '质能方程 $E=mc^2$。'),    # 文字+公式\n"
-                "    ('f', r'$\\\\frac{a}{b}$'),        # 整行公式\n"
-                "    ('gap', ''),                     # 空一行\n"
-                "]\n\n"
-                "★ 也支持 .json：[['h','标题'],['t','正文'],['f','$E=mc^2$']]")
-        tk.Label(code, text=demo, font=('Consolas', 10), bg='#f7f9fc', fg=C_TEXT,
-                 justify='left', anchor='nw').pack(fill='both', expand=True, padx=10, pady=(0, 8))
+        self._label(direct, '每行一段。# 开头是标题，空行分段，$…$ 插入公式。').pack(anchor='w')
+        bar = tk.Frame(direct, bg=C_CARD)
+        bar.pack(fill='x', pady=7)
+        ttk.Button(bar, text='＋ 填入示例', command=self.fill_demo).pack(side='left')
+        ttk.Button(bar, text='清空', command=self.clear_text).pack(side='left', padx=6)
+        self.issue_btn = ttk.Button(bar, text='检查异常字符', command=self.show_issues)
+        self.issue_btn.pack(side='right')
+        editor = tk.Frame(direct, bg=C_LINE, padx=1, pady=1)
+        editor.pack(fill='both', expand=True)
+        self.gutter = tk.Canvas(editor, width=52, bg='#f0f5fd', highlightthickness=0)
+        self.gutter.pack(side='left', fill='y')
+        self.textbox = tk.Text(editor, font=(FONT, 12), wrap='word', undo=True,
+                               bd=0, highlightthickness=0, bg='#fbfdff', fg=C_TEXT,
+                               insertbackground=C_PRIMARY, padx=10, pady=9, width=32, height=8,
+                               spacing1=3, spacing3=3)
+        scrollbar = ttk.Scrollbar(editor, command=self.textbox.yview)
+        scrollbar.pack(side='right', fill='y')
+        self.textbox.pack(side='left', fill='both', expand=True)
+        self.textbox.configure(yscrollcommand=lambda a, b: (scrollbar.set(a, b), self._schedule_editor()))
+        self.textbox.tag_configure('bad_character', background='#ffe0e7', foreground='#981a3d')
+        self.textbox.tag_configure('current_issue', background='#f6a5b8', foreground='#641027')
+        self.textbox.bind('<<Modified>>', self._editor_modified)
+        self.textbox.bind('<Configure>', lambda _e: self._schedule_editor())
+        self.textbox.bind('<KeyRelease>', lambda _e: self._schedule_editor())
+        footer = tk.Frame(direct, bg=C_CARD)
+        footer.pack(fill='x', pady=(5, 0))
+        self._label(footer, variable=self.issue_text).pack(side='left')
+        self._label(footer, variable=self.counts).pack(side='right')
 
-    # ---------- 界面辅助 ----------
+        self._label(spec, '导入 JSON spec，或选择可信的 Python spec。').pack(anchor='w', pady=6)
+        self._path_row(spec, self.spec, self.pick_spec).pack(fill='x', pady=5)
+        ttk.Button(spec, text='生成 spec 模板', command=self.make_template).pack(anchor='w', pady=5)
+        ttk.Button(spec, text='使用概率论示例', command=self.use_example).pack(anchor='w')
+        self._label(batch, '选择多个 UTF-8 文本。每个文件生成一张笔记。').pack(anchor='w', pady=6)
+        ttk.Button(batch, text='选择多个 TXT…', command=self.pick_batch).pack(anchor='w', pady=5)
+        self._label(batch, variable=self.batch_status).pack(anchor='w')
+
+        writing = self._card(options, '手写样式')
+        writing.pack(fill='x', pady=(0, 7))
+        self.font_var = tk.StringVar(value=next(iter(self.font_paths)))
+        font_row = tk.Frame(writing, bg=C_CARD)
+        font_row.pack(fill='x')
+        self.font_combo = ttk.Combobox(font_row, values=tuple(self.font_paths), textvariable=self.font_var,
+                                      state='readonly', width=16)
+        self.font_combo.pack(side='left', fill='x', expand=True)
+        ttk.Button(font_row, text='导入字体', command=self.choose_font).pack(side='right', padx=(6, 0))
+        tiles = tk.Frame(writing, bg=C_CARD)
+        tiles.pack(fill='x', pady=(7, 0))
+        self.font_samples = []
+        for i, (name, path) in enumerate(self.font_paths.items()):
+            sample = Image.new('RGBA', (66, 25))
+            ImageDraw.Draw(sample).text((3, 0), '笔记', font=ImageFont.truetype(str(path), 19), fill=C_TEXT)
+            photo = ImageTk.PhotoImage(sample, master=root)
+            self.font_samples.append(photo)
+            tile = ttk.Radiobutton(tiles, text=name, image=photo, compound='top',
+                                   variable=self.font_var, value=name, style='Tile.TRadiobutton')
+            tile.grid(row=i//3, column=i%3, sticky='ew', padx=2, pady=2)
+            tiles.columnconfigure(i%3, weight=1)
+
+        effect = self._card(options, '书写效果')
+        effect.pack(fill='x', pady=(0, 7))
+        effect_fields = tk.Frame(effect, bg=C_CARD)
+        effect_fields.pack(fill='x')
+        self.size_var, _ = self._choice(effect_fields, '字号', [x[0] for x in SIZES], '标准', 0, 0)
+        self.line_var, _ = self._choice(effect_fields, '行距', [x[0] for x in SPACING], '标准', 1, 0)
+        self.space_var, _ = self._choice(effect_fields, '字距', [x[0] for x in SPACING], '标准', 2, 0)
+        self._label(effect_fields, '种子').grid(row=2, column=2, padx=(8, 3))
+        self.seed_entry = ttk.Entry(effect_fields, textvariable=self.seed, width=8)
+        self.seed_entry.grid(row=2, column=3, sticky='ew')
+        self.weight_var, _ = self._choice(effect_fields, '粗细', ('细', '适中', '粗'), '适中', 3, 0)
+        ttk.Checkbutton(effect_fields, text='字形微抖', variable=self.jitter).grid(
+            row=3, column=2, columnspan=2, sticky='w', padx=(5, 0))
+
+        paper = self._card(options, '纸张与背景')
+        paper.pack(fill='x')
+        self.pattern = tk.StringVar(value='横线纸')
+        patterns = tk.Frame(paper, bg=C_CARD)
+        patterns.pack(fill='x', pady=(0, 5))
+        for index, name in enumerate(('横线纸', '方格纸', '空白纸', '点阵纸')):
+            ttk.Radiobutton(patterns, text=name, variable=self.pattern, value=name,
+                            style='Tile.TRadiobutton').grid(row=0, column=index, padx=2, sticky='ew')
+            patterns.columnconfigure(index, weight=1)
+        colors = tk.Frame(paper, bg=C_CARD)
+        colors.pack(fill='x')
+        self.paper_var, self.paper_combo = self._choice(colors, '纸色', [x[0] for x in PAPERS], PAPERS[0][0], 0, 0)
+        self.ink_var, _ = self._choice(colors, '墨色', [x[0] for x in INKS], INKS[0][0], 1, 0)
+
+        row = tk.Frame(output, bg=C_CARD)
+        row.pack(fill='x')
+        self._label(row, '保存路径').pack(side='left', padx=(0, 7))
+        self._path_row(row, self.out, self.pick_out).pack(side='left', fill='x', expand=True)
+        actions = tk.Frame(output, bg=C_CARD)
+        actions.pack(fill='x', pady=(6, 0))
+        ttk.Combobox(actions, width=6, state='readonly', values=('PNG', 'JPG'),
+                     textvariable=self.kind).pack(side='left', padx=(0, 6))
+        ttk.Combobox(actions, width=15, state='readonly', values=('高 · 1650 px', '中 · 1350 px', '超高 · 2000 px'),
+                     textvariable=self.resolution).pack(side='left')
+        self.go_btn = ttk.Button(actions, text='生成手写笔记', command=self.go, style='Primary.TButton')
+        self.go_btn.pack(side='right')
+        self.preview_btn = ttk.Button(actions, text='预览效果', command=lambda: self.go(preview=True))
+        self.preview_btn.pack(side='right', padx=8)
+        self._label(output, variable=self.status).pack(anchor='w', pady=(4, 0))
+        self.nb.bind('<<NotebookTabChanged>>', self._tab_changed)
+        self.kind.trace_add('write', self._sync_extension)
+        self.root.bind('<Control-Return>', lambda _e: self.go())
+        self._schedule_editor()
+
     def _init_style(self):
-        st = ttk.Style()
+        style = ttk.Style(self.root)
+        style.theme_use('clam')
+        style.configure('.', font=(FONT, 10), foreground=C_TEXT)
+        style.configure('TNotebook', background=C_BG, borderwidth=0)
+        style.configure('TNotebook.Tab', background='#e5edf9', padding=(16, 8), font=(FONT, 10, 'bold'))
+        style.map('TNotebook.Tab', background=[('selected', C_CARD)], foreground=[('selected', C_PRIMARY_D)])
+        style.configure('TButton', padding=(9, 5), background='#f3f7ff', bordercolor=C_LINE)
+        style.configure('Primary.TButton', background=C_PRIMARY, foreground='white', padding=(18, 7))
+        style.map('Primary.TButton', background=[('disabled','#a0b7d7'),('active',C_PRIMARY_D)])
+        style.configure('Rail.TButton', background='#eaf2ff', anchor='w', padding=(9, 8), borderwidth=0)
+        style.configure('RailOn.TButton', background='#d7e8ff', foreground=C_PRIMARY_D,
+                        anchor='w', padding=(9, 8), borderwidth=0)
+        style.configure('Tile.TRadiobutton', background='#f2f6fd', padding=(4, 4))
+        style.map('Tile.TRadiobutton', background=[('selected','#d5e8ff'),('active','#e7f0ff')])
+
+    def _label(self, parent, text='', variable=None):
+        return tk.Label(parent, text=text, textvariable=variable, font=(FONT, 9), fg=C_SUB, bg=C_CARD)
+
+    def _card(self, parent, title):
+        card = tk.Frame(parent, bg=C_CARD, padx=12, pady=8, highlightthickness=1,
+                        highlightbackground=C_LINE)
+        tk.Label(card, text=title, bg=C_CARD, fg=C_TEXT,
+                 font=(FONT, 11, 'bold')).pack(anchor='w', pady=(0, 5))
+        return card
+
+    def _path_row(self, parent, value, action):
+        row = tk.Frame(parent, bg=C_CARD)
+        ttk.Entry(row, textvariable=value).pack(side='left', fill='x', expand=True)
+        ttk.Button(row, text='浏览…', command=action).pack(side='right', padx=(6, 0))
+        return row
+
+    def _choice(self, parent, caption, values, default, row, col):
+        var = tk.StringVar(value=default)
+        self._label(parent, caption).grid(row=row, column=col, sticky='w', padx=(0, 5), pady=2)
+        combo = ttk.Combobox(parent, textvariable=var, state='readonly', values=values, width=16)
+        combo.grid(row=row, column=col+1, sticky='ew', pady=2)
+        parent.columnconfigure(col+1, weight=1)
+        return var, combo
+
+    def _editor_modified(self, _event):
+        if self.textbox.edit_modified():
+            self.textbox.edit_modified(False)
+            self.textbox.tag_remove('current_issue', '1.0', 'end')
+            self._schedule_editor()
+
+    def _schedule_editor(self):
+        if self.editor_update is None:
+            self.editor_update = self.root.after_idle(self._refresh_editor)
+
+    def _refresh_editor(self):
+        self.editor_update = None
+        raw = self.textbox.get('1.0', 'end-1c')
+        self.issues = scan_garbage(raw)
+        self.textbox.tag_remove('bad_character', '1.0', 'end')
+        lines = raw.split('\n')
+        for line, col, ch in self.issues:
+            start = self._text_index(lines, line, col)
+            end = self._text_index(lines, line, col + 1)
+            self.textbox.tag_add('bad_character', start, end)
+        bad_lines = {line for line, _, _ in self.issues}
+        self.issue_text.set(f'{len(self.issues)} 处异常，点击上方按钮定位' if self.issues else '')
+        caret = self.textbox.index('insert').split('.')[0]
+        self.counts.set(f'第 {caret} 行  /  共 {len(lines)} 行 · {len(raw.replace(chr(10), ""))} 字')
+        self.gutter.delete('all')
+        index = self.textbox.index('@0,0')
+        while metrics := self.textbox.dlineinfo(index):
+            line = int(index.split('.')[0])
+            if index == f'{line}.0' or index == self.textbox.index('@0,0'):
+                self.gutter.create_text(43, metrics[1] + metrics[3] / 2, text=str(line), anchor='e',
+                                        fill='#ad2148' if line in bad_lines else C_SUB,
+                                        font=('Consolas', 10))
+            next_index = self.textbox.index(f'{line+1}.0')
+            if next_index == index or self.textbox.compare(next_index, '>=', 'end'):
+                break
+            index = next_index
+
+    def _text_index(self, lines, line, col):
+        units = self.root.tk.call('string', 'length', lines[line - 1][:col - 1])
+        return f'{line}.{units}'
+
+    def _jump_issue(self, line, col, _ch):
+        lines = self.textbox.get('1.0', 'end-1c').split('\n')
+        index = self._text_index(lines, line, col)
+        end = self._text_index(lines, line, col + 1)
+        self.textbox.tag_remove('current_issue', '1.0', 'end')
+        self.textbox.tag_add('current_issue', index, end)
+        self.textbox.mark_set('insert', index)
+        self.textbox.see(index)
+        self.textbox.focus_set()
+        self._schedule_editor()
+
+    def show_issues(self):
+        issues = scan_garbage(self.textbox.get('1.0', 'end-1c'))
+        if not issues:
+            self.status.set('正文没有检测到异常字符。')
+            return
+        self._jump_issue(*issues[0])
+        dialog = tk.Toplevel(self.root)
+        dialog.title('异常字符定位')
+        dialog.transient(self.root)
+        ttk.Label(dialog, text='选择一项，正文会跳到对应位置。').pack(padx=12, pady=8)
+        box = tk.Listbox(dialog, width=44, height=min(10, len(issues)), exportselection=False)
+        box.pack(fill='both', expand=True, padx=12, pady=(0, 10))
+        for line, col, ch in issues:
+            box.insert('end', f'第 {line} 行，第 {col} 列    {ch!r}  (U+{ord(ch):04X})')
+        box.selection_set(0)
+        def jump(_event):
+            selected = box.curselection()
+            if selected:
+                self._jump_issue(*issues[selected[0]])
+                box.focus_set()
+        box.bind('<<ListboxSelect>>', jump)
+        box.bind('<Double-1>', lambda _e: dialog.destroy())
+
+    def _sync_extension(self, *_):
+        if self.nb.index('current') == 2:
+            return
+        path = self.out.get().strip()
+        if path:
+            self.out.set(str(Path(path).with_suffix('.' + self.kind.get().lower())))
+
+    def _tab_changed(self, _event):
+        batch = self.nb.index('current') == 2
+        self.preview_btn.configure(state='disabled' if batch or self.go_btn.instate(['disabled']) else 'normal')
+        if batch != self.in_batch:
+            if batch:
+                self.single_output = self.out.get()
+                self.out.set(self.batch_output)
+            else:
+                self.batch_output = self.out.get()
+                self.out.set(self.single_output)
+                self._sync_extension()
+            self.in_batch = batch
+
+    def pick_batch(self):
+        paths = filedialog.askopenfilenames(title='选择文本文件', filetypes=[('UTF-8 文本', '*.txt')])
+        if paths:
+            self.batch_paths = paths
+            self.batch_status.set(f'已选择 {len(paths)} 个文本文件。')
+
+    def choose_font(self):
+        path = filedialog.askopenfilename(title='导入正文字体', filetypes=[('字体文件', '*.ttf *.otf *.ttc')])
+        if not path:
+            return
         try:
-            st.theme_use('clam')
-        except Exception:
-            pass
-        st.configure('TNotebook', background=C_BG, borderwidth=0)
-        st.configure('TNotebook.Tab', background='#dfe7f2', foreground=C_SUB,
-                     font=(FONT, 10, 'bold'), padding=(16, 8))
-        st.map('TNotebook.Tab', background=[('selected', C_CARD)],
-               foreground=[('selected', C_PRIMARY)])
-        st.configure('TLabelframe', background=C_CARD, bordercolor=C_LINE,
-                     relief='solid', borderwidth=1)
-        st.configure('TLabelframe.Label', background=C_CARD, foreground=C_PRIMARY_D,
-                     font=(FONT, 10, 'bold'))
-        st.configure('TCombobox', fieldbackground='white', background='#eaf1fc',
-                     foreground=C_TEXT, arrowcolor=C_PRIMARY)
-        st.configure('TScrollbar', background='#dbe4f0', troughcolor=C_CARD,
-                     bordercolor=C_CARD, arrowcolor=C_SUB)
+            ImageFont.truetype(path, 20)
+        except OSError as exc:
+            messagebox.showerror('无法读取字体', str(exc))
+            return
+        name = '自定义 · ' + Path(path).stem
+        self.font_paths[name] = Path(path)
+        self.font_combo.configure(values=tuple(self.font_paths))
+        self.font_var.set(name)
 
-    def _combo(self, parent, label, values, default, width, labw):
-        tk.Label(parent, text=label, font=(FONT, 10), bg=C_CARD, fg=C_TEXT,
-                 width=labw, anchor='w').pack(side='left', padx=(6, 2))
-        var = tk.StringVar(value=values[default])
-        cb = ttk.Combobox(parent, textvariable=var, values=values,
-                          state='readonly', width=width, font=(FONT, 9))
-        cb.current(default)
-        cb.pack(side='left', padx=(2, 10))
-        return var
+    def choose_style(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title('样式模板')
+        dialog.transient(self.root)
+        def use(pattern, color, ink):
+            self.pattern.set(pattern)
+            self.paper_var.set(color)
+            self.ink_var.set(ink)
+            dialog.destroy()
+        for name, pattern, color, ink in [
+            ('课堂横线', '横线纸', PAPERS[0][0], INKS[0][0]),
+            ('理科方格', '方格纸', PAPERS[1][0], INKS[1][0]),
+            ('暖纸速记', '空白纸', PAPERS[2][0], INKS[2][0]),
+        ]:
+            ttk.Button(dialog, text=name, command=lambda p=pattern, c=color, i=ink: use(p,c,i)).pack(
+                fill='x', padx=12, pady=4)
 
-    # ---------- 页1 动作 ----------
+    def show_history(self):
+        if not self.history:
+            self.status.set('本次启动还没有生成记录。')
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title('本次生成记录')
+        box = tk.Listbox(dialog, width=64, height=min(12, len(self.history)))
+        box.pack(fill='both', expand=True, padx=10, pady=10)
+        paths = list(reversed(self.history))
+        for path in paths:
+            box.insert('end', str(path))
+        def open_item(_event):
+            if box.curselection():
+                self.show_preview(paths[box.curselection()[0]])
+        box.bind('<Double-1>', open_item)
+
     def fill_demo(self):
         self.textbox.delete('1.0', 'end')
         self.textbox.insert('1.0',
@@ -490,7 +673,7 @@ class App:
             with open(p, 'w', encoding='utf-8') as f:
                 f.write(SPEC_TEMPLATE)
             self.spec.set(p)
-            self.out.set(os.path.splitext(p)[0] + '.jpg')
+            self.out.set(os.path.splitext(p)[0] + '.' + self.kind.get().lower())
             messagebox.showinfo('已生成',
                 'spec 模板已生成：\n' + p + '\n\n'
                 '用记事本打开它，改 LINES 里的内容保存，\n'
@@ -506,7 +689,7 @@ class App:
         if p:
             self.spec.set(p)
             if not self.out.get():
-                self.out.set(os.path.splitext(p)[0] + '.jpg')
+                self.out.set(os.path.splitext(p)[0] + '.' + self.kind.get().lower())
 
     def use_example(self):
         resources = Path(getattr(sys, '_MEIPASS', Path(HERE).parent))
@@ -515,14 +698,15 @@ class App:
             messagebox.showwarning('找不到示例', '程序缺少 examples/prob_4_4.py。')
             return
         self.spec.set(str(source))
-        self.out.set(str(Path.home() / '示例输出.jpg'))
+        self.out.set(str(Path.home() / ('示例输出.' + self.kind.get().lower())))
         self.status.set('已填入示例，点「生成图片」试试')
 
-    def show_preview(self):
-        if self.last_output is None:
+    def show_preview(self, path=None):
+        path = path or self.last_output
+        if path is None:
             return
         try:
-            with Image.open(self.last_output) as source:
+            with Image.open(path) as source:
                 width = min(source.width, 800)
                 height = max(1, round(source.height * width / source.width))
                 page = source.resize((width, height), Image.Resampling.LANCZOS)
@@ -530,7 +714,7 @@ class App:
             messagebox.showerror('无法打开预览', str(exc))
             return
         dialog = tk.Toplevel(self.root)
-        dialog.title(self.last_output.name)
+        dialog.title(path.name)
         dialog.geometry(f'{width + 22}x{min(height, 760)}')
         canvas = tk.Canvas(dialog, highlightthickness=0)
         scrollbar = ttk.Scrollbar(dialog, orient='vertical', command=canvas.yview)
@@ -543,125 +727,130 @@ class App:
             -int(event.delta / 120), 'units'))
 
     def pick_out(self):
-        p = filedialog.asksaveasfilename(title='保存图片', defaultextension='.jpg',
-                                         filetypes=[('JPG 图片', '*.jpg')])
-        if p:
-            self.out.set(p)
+        if self.nb.index('current') == 2:
+            path = filedialog.askdirectory(title='选择批量输出目录')
+        else:
+            ext = '.' + self.kind.get().lower()
+            path = filedialog.asksaveasfilename(title='保存图片', defaultextension=ext,
+                                               filetypes=[(self.kind.get() + ' 图片', '*' + ext)])
+        if path:
+            self.out.set(path)
 
-    # ---------- 生成 ----------
     def _style(self):
         def find(options, name):
-            for opt in options:
-                if opt[0] == name:
-                    return opt
-            return options[0]
-        font_opt = find(FONTS, self.font_var.get())
-        size_opt = find(SIZES, self.size_var.get())
-        space_opt = find(SPACING, self.space_var.get())
-        paper_opt = find(PAPERS, self.paper_var.get())
-        ink_opt = find(INKS, self.ink_var.get())
-        font_file = os.path.join(_font_dir(), font_opt[1])
-        if not os.path.exists(font_file):
-            font_file = None
-        return {'font': font_file, 'ink': ink_opt[1], 'paper': paper_opt[1],
-                'font_scale': size_opt[1], 'line_gap': size_opt[2] * space_opt[1],
-                'char_gap': size_opt[3] * space_opt[2]}
+            return next(option for option in options if option[0] == name)
+        size = find(SIZES, self.size_var.get())
+        return {
+            'font': str(self.font_paths[self.font_var.get()]),
+            'ink': find(INKS, self.ink_var.get())[1],
+            'paper': find(PAPERS, self.paper_var.get())[1],
+            'pattern': self.pattern.get(),
+            'weight': {'细': -1, '适中': 0, '粗': 1}[self.weight_var.get()],
+            'jitter': self.jitter.get(),
+            'font_scale': size[1],
+            'line_gap': size[2] * find(SPACING, self.line_var.get())[1],
+            'char_gap': size[3] * find(SPACING, self.space_var.get())[2],
+        }
 
-    def go(self):
-        out = self.out.get().strip()
-        if not out:
-            out = str(Path.home() / '手写笔记.jpg')
-        elif not os.path.splitext(out)[1]:
-            out += '.jpg'
-        destination = Path(out).expanduser().resolve()
-        if destination.suffix.lower() not in {'.jpg', '.jpeg'}:
-            messagebox.showerror('格式错误', '请选择 .jpg 或 .jpeg 文件。')
+    def go(self, preview=False):
+        if self.go_btn.instate(['disabled']):
             return
-        self.out.set(str(destination))
-        style = self._style()
-
-        mode = self.nb.tab(self.nb.select(), 'text')
-        if '直接写字' in mode:
-            raw = self.textbox.get('1.0', 'end-1c')
-            if not raw.strip():
-                messagebox.showerror('没内容', '请先在上面的文本框里写点东西。')
-                return
-            bad = scan_garbage(raw)
-            if bad:
-                rows = sorted(set(n for n, _ in bad))
-                shown = ', '.join(str(n) for n in rows[:8]) + ('…' if len(rows) > 8 else '')
-                ok = messagebox.askokcancel(
-                    '检测到无法写出的字符',
-                    '你粘贴的内容里有 %d 个字符写不出来（第 %s 行）。\n\n'
-                    '最常见的原因是从图片 / 网页 / PDF 复制文字：\n'
-                    '汉字在复制时被替换成了乱码编码或字体缺字的怪符号，\n'
-                    '信息已经损坏，程序无法还原，也不会再画成奇怪的方框。\n\n'
-                    '这些位置会自动跳过（留一点空白），公式和其他汉字不受影响。\n'
-                    '建议：用键盘直接补打这些汉字，或粘贴来源可靠的纯文本。\n\n'
-                    '点「确定」继续生成，点「取消」返回修改。' % (len(bad), shown))
-                if not ok:
-                    return
-            lines = parse_text(raw.strip())
-        else:
-            spec = self.spec.get().strip()
-            if not spec or not os.path.exists(spec):
-                messagebox.showerror('请先选文件',
-                    '请先选择 spec 文件，或点「一键生成 spec 模板文件」/「用附带的示例试一下」。')
-                return
-            ext = os.path.splitext(spec)[1].lower()
-            if ext not in ('.py', '.json'):
-                messagebox.showerror('选错文件了',
-                    '你选的是 ' + (ext or '无扩展名') + ' 文件。\n\n'
-                    '这里要选 .py / .json 的 spec 文件，不要把图片选进来。\n'
-                    '想直接写字请切到第一个标签页「直接写字」。')
-                return
-            if ext == '.py' and Path(spec).resolve() != Path(getattr(sys, '_MEIPASS', Path(HERE).parent), 'examples', 'prob_4_4.py').resolve():
-                if not messagebox.askyesno('确认运行 Python spec', '该文件会执行 Python 代码。仅在信任文件来源时继续。', default='no'):
-                    return
-            lines = None
-
+        mode = self.nb.index('current')
+        ext = '.' + self.kind.get().lower()
         try:
             seed = int(self.seed.get())
-        except ValueError:
-            messagebox.showerror('seed 错误', 'seed 必须是数字。')
-            return
-
-        if not 0 <= seed < 2**32:
-            messagebox.showerror('seed 错误', 'seed 必须在 0 至 4294967295 之间。')
-            return
-        if destination.exists() and not messagebox.askyesno(
-                '覆盖图片', f'文件已经存在，是否覆盖？\n{destination}', default='no'):
+            if not 0 <= seed < 2**32:
+                raise ValueError('种子必须在 0 至 4294967295 之间。')
+            if preview:
+                destination = Path(self.preview_folder.name, '预览' + ext)
+            else:
+                output = self.out.get().strip()
+                destination = Path(output or (Path.home() if mode == 2 else Path.home() / ('手写笔记' + ext))).expanduser()
+                if mode != 2 and not destination.suffix:
+                    destination = destination.with_suffix(ext)
+                allowed = {'.jpg', '.jpeg'} if ext == '.jpg' else {'.png'}
+                if mode != 2 and destination.suffix.lower() not in allowed:
+                    raise ValueError(f'保存路径和输出格式不一致，请使用 {ext} 扩展名。')
+            if mode == 0:
+                raw = self.textbox.get('1.0', 'end-1c')
+                if not raw.strip():
+                    raise ValueError('请先输入文字，或点击「填入示例」。')
+                issues = scan_garbage(raw)
+                if issues:
+                    self._jump_issue(*issues[0])
+                    line, col, _ = issues[0]
+                    if not messagebox.askyesno('检测到异常字符',
+                            f'共 {len(issues)} 处，首处位于第 {line} 行、第 {col} 列。\n'
+                            '已在正文标红。是否跳过异常字符继续生成？', default='no'):
+                        self.show_issues()
+                        return
+                lines = parse_text(raw.strip())
+                if not lines:
+                    raise ValueError('没有可生成的内容。')
+                jobs = [(destination, lines, None)]
+            elif mode == 1:
+                spec = Path(self.spec.get().strip()).expanduser()
+                if not spec.is_file() or spec.suffix.lower() not in {'.py', '.json'}:
+                    raise ValueError('请选择 .py 或 .json spec 文件。')
+                example = Path(getattr(sys, '_MEIPASS', Path(HERE).parent), 'examples', 'prob_4_4.py')
+                if spec.suffix.lower() == '.py' and spec.resolve() != example.resolve():
+                    if not messagebox.askyesno('确认运行 Python spec',
+                            '仅在信任文件来源时继续运行 Python spec。', default='no'):
+                        return
+                jobs = [(destination, None, str(spec))]
+            else:
+                if not self.batch_paths:
+                    raise ValueError('请先选择 TXT 文件。')
+                jobs = [(destination / (Path(p).stem + ext), None, Path(p)) for p in self.batch_paths]
+                names = [str(path.resolve()).casefold() for path, _, _ in jobs]
+                if len(names) != len(set(names)) or any(path.exists() for path, _, _ in jobs):
+                    raise ValueError('批量输出有同名或已有文件，请改用空目录，并确认输入文件名不重复。')
+            if not preview and mode != 2 and destination.exists():
+                if not messagebox.askyesno('覆盖图片', f'是否覆盖已有图片？\n{destination}', default='no'):
+                    return
+            width = int(self.resolution.get().split('·')[1].split()[0])
+            style = self._style()
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('检查输入', str(exc))
             return
 
         self.go_btn.configure(state='disabled', text='正在生成…')
+        self.preview_btn.configure(state='disabled')
         self.status.set('正在准备渲染…')
 
-        def progress(message):
-            self.render_events.put(('progress', message))
-
         def work():
-            temporary = None
-            try:
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(dir=destination.parent, suffix='.jpg',
-                                                 delete=False) as handle:
-                    temporary = Path(handle.name)
-                if lines is not None:
-                    size = do_render(lines, str(temporary), seed=seed,
-                                     progress=progress, style=style)
-                else:
-                    size = render(spec, str(temporary), seed=seed,
-                                  progress=progress, style=style)
-                temporary.replace(destination)
-                self.render_events.put(('done', (destination, size)))
-            except Exception as exc:
-                self.render_events.put(('error', str(exc)))
-            finally:
-                if temporary is not None:
-                    try:
-                        temporary.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+            outputs = []
+            errors = []
+            for index, (target, lines, source) in enumerate(jobs, 1):
+                temporary = None
+                try:
+                    self.render_events.put(('progress', f'正在渲染 {index}/{len(jobs)}'))
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with tempfile.NamedTemporaryFile(dir=target.parent, suffix=ext, delete=False) as handle:
+                        temporary = Path(handle.name)
+                    if isinstance(source, Path):
+                        raw = source.read_text(encoding='utf-8-sig').strip()
+                        lines = parse_text(raw)
+                        if not lines:
+                            raise ValueError('文本为空。')
+                    if lines is None:
+                        size = render(source, str(temporary), seed=seed, width=width, style=style)
+                    else:
+                        size = do_render(lines, str(temporary), seed=seed, width=width, style=style)
+                    if mode == 2:
+                        temporary.rename(target)
+                    else:
+                        temporary.replace(target)
+                    outputs.append((target, size))
+                except Exception as exc:
+                    errors.append(f'{target.name}：{exc}')
+                finally:
+                    if temporary is not None:
+                        try:
+                            temporary.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+            self.render_events.put(('done', (outputs, errors, preview)))
 
         threading.Thread(target=work, daemon=True).start()
         self.root.after(60, self.poll_render)
@@ -676,18 +865,39 @@ class App:
             if event == 'progress':
                 self.status.set(data)
                 continue
-            self.go_btn.configure(state='normal', text='生成图片')
-            if event == 'error':
-                self.status.set('生成失败')
-                messagebox.showerror('渲染失败', data)
-            else:
-                self.last_output, (width, height) = data
-                self.preview_btn.configure(state='normal')
-                self.status.set(f'已保存 · {width} × {height} · {self.last_output}')
+            self.go_btn.configure(state='normal', text='生成手写笔记')
+            self.preview_btn.configure(state='disabled' if self.nb.index('current') == 2 else 'normal')
+            outputs, errors, preview = data
+            if outputs:
+                path, (width, height) = outputs[-1]
+                if preview:
+                    self.show_preview(path)
+                    self.status.set(f'预览 · {width} × {height}')
+                else:
+                    self.last_output = path
+                    self.history.extend(item[0] for item in outputs)
+                    self.status.set(f'已保存 {len(outputs)} 张 · {path}')
+            if errors:
+                self.status.set(f'已保存 {len(outputs)} 张，{len(errors)} 项失败。')
+                messagebox.showerror('渲染失败', '\n'.join(errors[:8]))
             return
 
 
-if __name__ == '__main__':
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == '--render-demo':
+        output = Path(sys.argv[2])
+        if output.suffix.lower() not in {'.png', '.jpg', '.jpeg'}:
+            raise ValueError('示例输出路径需要使用 .png 或 .jpg 扩展名。')
+        example = Path(getattr(sys, '_MEIPASS', Path(HERE).parent), 'examples', 'prob_4_4.py')
+        render(str(example), str(output), style={'pattern': '方格纸'})
+        return
+    if sys.platform == 'win32':
+        from ctypes import windll
+        windll.shell32.SetCurrentProcessExplicitAppUserModelID('HandwriteNotes.Feather')
     root = tk.Tk()
     App(root)
     root.mainloop()
+
+
+if __name__ == '__main__':
+    main()

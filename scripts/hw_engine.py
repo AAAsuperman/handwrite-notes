@@ -77,8 +77,24 @@ def make_paper(w, h, seed, paper=PAPER):
     return Image.fromarray(np.clip(base + tex + noise, 0, 255).astype(np.uint8))
 
 
+def draw_paper_pattern(page, pattern, color):
+    draw = ImageDraw.Draw(page)
+    rule = tuple(round(value * 0.86 + tint * 0.14)
+                 for value, tint in zip(color, (107, 146, 190)))
+    step = 48
+    for y in range(step, page.height, step):
+        if pattern == '点阵纸':
+            for x in range(step, page.width, step):
+                draw.ellipse((x, y, x + 3, y + 3), fill=rule)
+        else:
+            draw.line((0, y, page.width, y), fill=rule, width=1)
+    if pattern == '方格纸':
+        for x in range(step, page.width, step):
+            draw.line((x, 0, x, page.height), fill=rule, width=1)
+
+
 # ----------------------------- 字形 -----------------------------
-def char_alpha(ch, size, rng, mild=False, path=FONT_CJK):
+def char_alpha(ch, size, rng, mild=False, path=FONT_CJK, jitter=True):
     """字体轮廓 + 低频位移场（不模糊、不旋转）。"""
     font = _font(size, path)
     pad = int(size * 0.5)
@@ -91,6 +107,8 @@ def char_alpha(ch, size, rng, mild=False, path=FONT_CJK):
         ys, xs = np.nonzero(m)
         a = a[max(0, ys.min() - 2):min(a.shape[0], ys.max() + 3),
               max(0, xs.min() - 2):min(a.shape[1], xs.max() + 3)]
+    if not jitter:
+        return a
     h, w = a.shape
     # 幅度要小：抖过头会显假、看着不舒服
     amp = 0.18 if (mild or ch.isascii()) else 0.42
@@ -129,7 +147,11 @@ def _rows_cols(a):
     return np.nonzero(rows)[0], np.nonzero(cols)[0]
 
 
-def paste(page, a, px, py, color=INK):
+def paste(page, a, px, py, color=INK, weight=0):
+    if weight:
+        kernel = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+        shifted = cv2.dilate(a, kernel) if weight > 0 else cv2.erode(a, kernel)
+        a = (a + shifted) * 0.5
     px, py = int(round(px)), int(round(py))
     h, w = a.shape
     if px < 0 or py < 0 or px + w > page.width or py + h > page.height:
@@ -166,7 +188,8 @@ def _cmap(path):
     cm = None
     try:
         from fontTools.ttLib import TTFont
-        cm = set(TTFont(path, fontNumber=0, lazy=True).getBestCmap().keys())
+        with TTFont(path, fontNumber=0, lazy=True) as font:
+            cm = set(font.getBestCmap())
     except Exception:
         cm = None
     _CMAP_CACHE[path] = cm
@@ -232,7 +255,7 @@ def _pick_font(ch, path):
     return None
 
 
-def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_gap=1.0):
+def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True):
     """逐字符渲染一行文字，返回结束 x。y 为基线。"""
     cx = float(x)
     x0 = float(x)
@@ -257,25 +280,25 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
         # 下标 ₁ ₂：0.78 倍、底边对齐 size*0.90（0.98 会掉到字母下面悬空）
         if ch in ('₁', '₂', '₃', '₄'):
             base = {'₁': '1', '₂': '2', '₃': '3', '₄': '4'}[ch]
-            a = char_alpha(base, size, rng, mild=True, path=use_font)
+            a = char_alpha(base, size, rng, mild=True, path=use_font, jitter=jitter)
             a = cv2.resize(a, (max(2, int(a.shape[1] * 0.78)),
                                max(2, int(a.shape[0] * 0.78))),
                            interpolation=cv2.INTER_AREA)
             rz, cz = _rows_cols(a)
             py = int(y + (size * 0.90 - rz.max()) if len(rz) else y + size * 0.6)
-            paste(page, a, int(cx + rng.uniform(-0.3, 0.3)), py, color)
+            paste(page, a, int(cx + rng.uniform(-0.3, 0.3)), py, color, weight)
             cx += a.shape[1] + size * 0.02
             continue
 
         is_dms = ch in DMS
-        a = char_alpha(ch, size, rng, mild=(is_dms or ch.isascii()), path=use_font)
+        a = char_alpha(ch, size, rng, mild=(is_dms or ch.isascii()), path=use_font, jitter=jitter)
         if a.max() <= 0.02:
             cx += size * 0.5
             continue
         if ch in BRACKET:
             # 新叶念体的括号字形是极小的短撇（半角也一样），单独看像逗号
             # -> 括号改用手写英文字体的字形，视觉高度和汉字对齐
-            a = char_alpha(ch, size * 1.02, rng, mild=True, path=FONT_MATH)
+            a = char_alpha(ch, size * 1.02, rng, mild=True, path=FONT_MATH, jitter=jitter)
         rz, cz = _rows_cols(a)
         if len(rz):
             if is_dms:
@@ -290,7 +313,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
             py = int(y)
         yoff = (cx - x0) * slope + math.sin((cx - x0) / 300.0) * 0.35
         paste(page, a, int(cx + rng.uniform(-0.35, 0.35)),
-              py + int(yoff) + int(rng.uniform(-0.4, 0.4)), color)
+              py + int(yoff) + int(rng.uniform(-0.4, 0.4)), color, weight)
 
         if len(cz):
             ink = (cz.max() - cz.min() + 1) * char_gap
@@ -305,7 +328,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
     return cx
 
 
-def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.37, font_path=FONT_CJK, char_gap=1.0):
+def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.37, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True):
     """行内混排：$...$ 走公式排版，其余逐字符手写。"""
     parts = text.split('$')
     cx = float(x)
@@ -313,11 +336,12 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.37, font_pat
         if not part:
             continue
         if i % 2 == 1:
-            a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng)
-            paste(page, a, int(cx), int(y + size * 0.30 - a.shape[0] * 0.55), color)
+            a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng, warp=0.55 if jitter else 0)
+            paste(page, a, int(cx), int(y + size * 0.30 - a.shape[0] * 0.55), color, weight)
             cx += a.shape[1] + size * 0.14
         else:
-            cx = draw_line(page, int(cx), y, part, size, rng, color, font_path=font_path, char_gap=char_gap)
+            cx = draw_line(page, int(cx), y, part, size, rng, color, font_path=font_path, char_gap=char_gap,
+                           weight=weight, jitter=jitter)
     return cx
 
 
@@ -370,7 +394,7 @@ class Handwriter:
 
     def __init__(self, page_w=1650, margin_l=120, margin_r=100, seed=21,
                  wrap_chars=26, cjk_font=None, ink=None, paper=None,
-                 font_scale=1.0, line_gap=1.0, char_gap=1.0):
+                 font_scale=1.0, line_gap=1.0, char_gap=1.0, paper_pattern="空白纸", weight=0, jitter=True):
         self.page_w = page_w
         self.ml, self.mr = margin_l, margin_r
         self.maxw = page_w - margin_l - margin_r
@@ -379,6 +403,9 @@ class Handwriter:
         self.cjk_font = cjk_font or FONT_CJK
         self.ink = ink or INK
         self.paper = paper or PAPER
+        self.paper_pattern = paper_pattern
+        self.weight = weight
+        self.jitter = jitter
         self.fs = {k: max(8, int(round(v * font_scale))) for k, v in self.FS.items()}
         self.line_gap = line_gap
         self.char_gap = char_gap
@@ -423,6 +450,8 @@ class Handwriter:
         plan = self._plan()
         g = self.line_gap
         page = make_paper(self.page_w, int(self._measure(plan)), seed=self.seed, paper=self.paper)
+        if self.paper_pattern != '空白纸':
+            draw_paper_pattern(page, self.paper_pattern, self.paper)
         y = 70
         last_bottom = 0
         for kind, text in plan:
@@ -436,7 +465,8 @@ class Handwriter:
                 y += int(26 * g)
                 draw_line(page, self.ml + rng.uniform(-2, 2), y + self.fs['h'] * 0.8,
                           text, self.fs['h'], rng, color=self.ink,
-                          font_path=self.cjk_font, char_gap=self.char_gap)
+                          font_path=self.cjk_font, char_gap=self.char_gap,
+                          weight=self.weight, jitter=self.jitter)
                 last_bottom = y + self.fs['h'] + 4
                 y = last_bottom + int(26 * g)
                 continue
@@ -445,15 +475,17 @@ class Handwriter:
                 x = self.ml + rng.uniform(-1.5, 1.5)
                 if kind == 't':
                     draw_line(page, x, base, text, self.fs['t'], rng, color=self.ink,
-                              font_path=self.cjk_font, char_gap=self.char_gap)
+                              font_path=self.cjk_font, char_gap=self.char_gap,
+                          weight=self.weight, jitter=self.jitter)
                 else:
                     draw_mixed(page, x, base, text, rng, self.fs['m'], color=self.ink,
-                               font_path=self.cjk_font, char_gap=self.char_gap)
+                               font_path=self.cjk_font, char_gap=self.char_gap,
+                          weight=self.weight, jitter=self.jitter)
                 last_bottom = base + self.fs[kind] * 0.20
                 y = last_bottom + int(50 * g) + rng.uniform(-0.8, 0.8)
                 continue
             # 整行公式
-            a = formula_alpha(text, self.fs['f'], rng)
+            a = formula_alpha(text, self.fs['f'], rng, warp=0.55 if self.jitter else 0)
             if a.shape[1] > self.maxw:
                 s = self.maxw / a.shape[1]
                 a = cv2.resize(a, (self.maxw, max(2, int(a.shape[0] * s))),
@@ -463,5 +495,8 @@ class Handwriter:
             last_bottom = y + a.shape[0]
             y = last_bottom + int(26 * g) + rng.uniform(-0.8, 0.8)
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-        page.save(out_path, 'JPEG', quality=95, subsampling=0)
+        if os.path.splitext(out_path)[1].lower() == '.png':
+            page.save(out_path, 'PNG')
+        else:
+            page.save(out_path, 'JPEG', quality=95, subsampling=0)
         return page.size

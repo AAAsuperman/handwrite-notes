@@ -8,3 +8,5 @@ dist*/
 *.spec
 scripts/_*.py
 handwrite-notes*.exe
+!/HandwriteNotes.spec
+!/assets/feather.png
