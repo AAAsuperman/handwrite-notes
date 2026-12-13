@@ -15,12 +15,16 @@
   7. 排版：按语义断行、孤行清零；公式行整行不折行。
   8. 纸张：暖白 (253,252,248)、极轻纹理，不做旧、不加暗角。
 """
-import os, io, math, random
+import os, io, math, random, sys
 import numpy as np
 import cv2
 from PIL import Image, ImageDraw, ImageFont
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+# 兼容 PyInstaller 打包：exe 运行时 __file__ 指向临时解压目录，字体需用 _MEIPASS 定位
+if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
+    HERE = os.path.join(sys._MEIPASS, 'scripts')
+else:
+    HERE = os.path.dirname(os.path.abspath(__file__))
 FONT_CJK = os.path.join(HERE, '..', 'fonts', 'XinYeNianTi.ttf')
 FONT_MATH = os.path.join(HERE, '..', 'fonts', 'HWKalam.ttf')
 
@@ -62,10 +66,10 @@ def _init_mathtext():
 
 
 # ----------------------------- 纸张 -----------------------------
-def make_paper(w, h, seed):
+def make_paper(w, h, seed, paper=PAPER):
     rng = np.random.default_rng(seed)
     base = np.zeros((h, w, 3), np.float32)
-    base[..., 0], base[..., 1], base[..., 2] = PAPER
+    base[..., 0], base[..., 1], base[..., 2] = paper
     small = rng.normal(0, 1.4, (max(2, h // 50), max(2, w // 50))).astype(np.float32)
     tex = cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC)
     tex = cv2.GaussianBlur(tex, (0, 0), 2)[..., None]
@@ -150,8 +154,85 @@ CHAR_MAP = {'（': '(', '）': ')', '［': '[', '］': ']', '｛': '{', '｝': '
 BRACKET = set('()[]{}')
 BRACKET_SCALE = 1.14
 
+# 覆盖最全的回退字体（霞鹜漫黑约 1.5 万字），用于当前手写字体缺字时兜底
+_FALLBACK_FONT = os.path.join(os.path.dirname(FONT_CJK), 'LXGWManHei.ttf')
+_CMAP_CACHE = {}
 
-def draw_line(page, x, y, text, size, rng, color=INK):
+
+def _cmap(path):
+    """读字体 cmap（缓存）。fontTools 不可用时返回 None（表示不做检测）。"""
+    if path in _CMAP_CACHE:
+        return _CMAP_CACHE[path]
+    cm = None
+    try:
+        from fontTools.ttLib import TTFont
+        cm = set(TTFont(path, fontNumber=0, lazy=True).getBestCmap().keys())
+    except Exception:
+        cm = None
+    _CMAP_CACHE[path] = cm
+    return cm
+
+
+def _is_garbage(ch):
+    """复制粘贴常见的乱码占位符：不写进图片，避免出现 □ 方框 / 缺字怪符号。
+
+    从图片、网页、PDF「复制文字」时，汉字常被替换成私用区编码、CJK 兼容区
+    字符或替换符，信息在复制瞬间已丢失，无法还原，只能跳过。
+    这是**渲染与预检共用的唯一判定**，保证程序提示与实际效果一致。
+    """
+    o = ord(ch)
+    if o < 32 and ch not in '\t\n':       # 控制字符
+        return True
+    if o == 0xFFFD:                       # 替换符（解码失败）
+        return True
+    if o == 0x25A1 or o == 0x25A0:        # □ ■ 白/黑方框占位
+        return True
+    if 0xE000 <= o <= 0xF8FF:             # BMP 私用区（PDF/公式编辑器乱码最常见）
+        return True
+    if 0xF0000 <= o <= 0xFFFFD or 0x100000 <= o <= 0x10FFFD:  # 平面 15/16 私用区
+        return True
+    if 0xD800 <= o <= 0xDFFF:             # 代理区
+        return True
+    if 0x200B <= o <= 0x200F or 0x202A <= o <= 0x202E \
+            or 0x2060 <= o <= 0x206F or o == 0xFEFF:  # 零宽/方向控制符
+        return True
+    if 0xFFF0 <= o <= 0xFFFF:             # 特殊区
+        return True
+    if 0x2E80 <= o <= 0x2EFF or 0x2F00 <= o <= 0x2FDF:  # CJK 部首补充/康熙部首
+        return True
+    if 0xF900 <= o <= 0xFAFF or 0x2F800 <= o <= 0x2FA1F:  # CJK 兼容表意文字（复制乱码高发）
+        return True
+    if 0xE0000 <= o <= 0xE0FFF:           # 变体选择符/标签区
+        return True
+    return False
+
+
+def is_bad_char(ch):
+    """某个字符是否"写不出来"：乱码占位符，或两种字体都没有字形。
+
+    公式路径（mathtext）会为缺字字符画一个带斜线的 dummy 方框，
+    所以必须在送进 mathtext 之前就用这个判定把它们剔掉。
+    """
+    if _is_garbage(ch):
+        return True
+    return _pick_font(ch, FONT_CJK) is None
+
+
+def _pick_font(ch, path):
+    """当前字体缺字时回退到覆盖率更高的字体；仍缺字返回 None（跳过）。"""
+    cm = _cmap(path)
+    if cm is None:                        # 无 fontTools，不做检测，沿用原字体
+        return path
+    if ord(ch) in cm:
+        return path
+    if os.path.exists(_FALLBACK_FONT):
+        cm2 = _cmap(_FALLBACK_FONT)
+        if cm2 is None or ord(ch) in cm2:
+            return _FALLBACK_FONT
+    return None
+
+
+def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_gap=1.0):
     """逐字符渲染一行文字，返回结束 x。y 为基线。"""
     cx = float(x)
     x0 = float(x)
@@ -165,11 +246,18 @@ def draw_line(page, x, y, text, size, rng, color=INK):
             cx += size * 1.0
             continue
         ch = CHAR_MAP.get(ch, ch)
+        if _is_garbage(ch):
+            cx += size * 0.30            # 占位留白，但不画方框
+            continue
+        use_font = _pick_font(ch, font_path)
+        if use_font is None:
+            cx += size * 0.30
+            continue
 
         # 下标 ₁ ₂：0.78 倍、底边对齐 size*0.90（0.98 会掉到字母下面悬空）
         if ch in ('₁', '₂', '₃', '₄'):
             base = {'₁': '1', '₂': '2', '₃': '3', '₄': '4'}[ch]
-            a = char_alpha(base, size, rng, mild=True)
+            a = char_alpha(base, size, rng, mild=True, path=use_font)
             a = cv2.resize(a, (max(2, int(a.shape[1] * 0.78)),
                                max(2, int(a.shape[0] * 0.78))),
                            interpolation=cv2.INTER_AREA)
@@ -180,7 +268,7 @@ def draw_line(page, x, y, text, size, rng, color=INK):
             continue
 
         is_dms = ch in DMS
-        a = char_alpha(ch, size, rng, mild=(is_dms or ch.isascii()))
+        a = char_alpha(ch, size, rng, mild=(is_dms or ch.isascii()), path=use_font)
         if a.max() <= 0.02:
             cx += size * 0.5
             continue
@@ -205,7 +293,7 @@ def draw_line(page, x, y, text, size, rng, color=INK):
               py + int(yoff) + int(rng.uniform(-0.4, 0.4)), color)
 
         if len(cz):
-            ink = cz.max() - cz.min() + 1
+            ink = (cz.max() - cz.min() + 1) * char_gap
             if is_dms:
                 cx += ink + size * 0.03          # 0.008 太紧会糊
             elif ch.isascii() or ch in CENTER or ch in LOW:
@@ -213,11 +301,11 @@ def draw_line(page, x, y, text, size, rng, color=INK):
             else:
                 cx += ink + size * 0.075 + rng.uniform(-0.35, 0.45)
         else:
-            cx += size * 0.6
+            cx += size * 0.6 * char_gap
     return cx
 
 
-def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.37):
+def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.37, font_path=FONT_CJK, char_gap=1.0):
     """行内混排：$...$ 走公式排版，其余逐字符手写。"""
     parts = text.split('$')
     cx = float(x)
@@ -229,7 +317,7 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.37):
             paste(page, a, int(cx), int(y + size * 0.30 - a.shape[0] * 0.55), color)
             cx += a.shape[1] + size * 0.14
         else:
-            cx = draw_line(page, int(cx), y, part, size, rng, color)
+            cx = draw_line(page, int(cx), y, part, size, rng, color, font_path=font_path, char_gap=char_gap)
     return cx
 
 
@@ -281,12 +369,19 @@ class Handwriter:
     LH = {'h': 76, 't': 88, 'm': 88, 'f': 70, 'gap': 40}
 
     def __init__(self, page_w=1650, margin_l=120, margin_r=100, seed=21,
-                 wrap_chars=26):
+                 wrap_chars=26, cjk_font=None, ink=None, paper=None,
+                 font_scale=1.0, line_gap=1.0, char_gap=1.0):
         self.page_w = page_w
         self.ml, self.mr = margin_l, margin_r
         self.maxw = page_w - margin_l - margin_r
         self.seed = seed
         self.wrap_chars = wrap_chars
+        self.cjk_font = cjk_font or FONT_CJK
+        self.ink = ink or INK
+        self.paper = paper or PAPER
+        self.fs = {k: max(8, int(round(v * font_scale))) for k, v in self.FS.items()}
+        self.line_gap = line_gap
+        self.char_gap = char_gap
         self.lines = []
 
     def add(self, kind, text=''):
@@ -308,58 +403,65 @@ class Handwriter:
         return plan
 
     def _measure(self, plan):
+        g = self.line_gap
         h = 110
         for kind, text in plan:
             if kind == 'f':
-                a = formula_alpha(text, self.FS['f'], random.Random(1), warp=0)
+                a = formula_alpha(text, self.fs['f'], random.Random(1), warp=0)
                 if a.shape[1] > self.maxw:
                     a = cv2.resize(a, (self.maxw, max(2, int(a.shape[0] * self.maxw / a.shape[1]))),
                                    interpolation=cv2.INTER_AREA)
-                h += max(self.LH['f'], a.shape[0] + 46) + 8
+                h += (max(self.LH['f'], a.shape[0] + 46) + 8) * g
             else:
-                h += self.LH.get(kind, 80)
-        return h + 110
+                # gap 没有字号（不在 FS 里），只按行距缩放
+                scale = self.fs[kind] / self.FS[kind] if kind in self.fs else 1.0
+                h += self.LH.get(kind, 80) * max(g, scale)
+        return int(h + 110)
 
     def render(self, out_path):
         rng = random.Random(self.seed)
         plan = self._plan()
-        page = make_paper(self.page_w, int(self._measure(plan)), seed=self.seed)
+        g = self.line_gap
+        page = make_paper(self.page_w, int(self._measure(plan)), seed=self.seed, paper=self.paper)
         y = 70
         last_bottom = 0
         for kind, text in plan:
             if kind == 'gap':
-                y += self.LH['gap']
+                y += self.LH['gap'] * g
                 last_bottom = y
                 continue
             # 行与行之间至少留出间隙（公式紧贴上一行会糊成一片）
-            y = max(y, last_bottom + (16 if kind in ('t', 'm', 'h') else 20))
+            y = max(y, last_bottom + int((16 if kind in ('t', 'm', 'h') else 28) * g))
             if kind == 'h':
-                y += 26
-                draw_line(page, self.ml + rng.uniform(-2, 2), y + self.FS['h'] * 0.8,
-                          text, self.FS['h'], rng)
-                last_bottom = y + self.FS['h'] + 4
-                y = last_bottom + 10
+                y += int(26 * g)
+                draw_line(page, self.ml + rng.uniform(-2, 2), y + self.fs['h'] * 0.8,
+                          text, self.fs['h'], rng, color=self.ink,
+                          font_path=self.cjk_font, char_gap=self.char_gap)
+                last_bottom = y + self.fs['h'] + 4
+                y = last_bottom + int(26 * g)
                 continue
             if kind in ('t', 'm'):
-                base = y + self.FS[kind] * 0.86 + rng.uniform(-0.6, 0.6)
+                base = y + self.fs[kind] * 0.86 + rng.uniform(-0.6, 0.6)
                 x = self.ml + rng.uniform(-1.5, 1.5)
                 if kind == 't':
-                    draw_line(page, x, base, text, self.FS['t'], rng)
+                    draw_line(page, x, base, text, self.fs['t'], rng, color=self.ink,
+                              font_path=self.cjk_font, char_gap=self.char_gap)
                 else:
-                    draw_mixed(page, x, base, text, rng, self.FS['m'])
-                last_bottom = base + self.FS[kind] * 0.20
-                y = last_bottom + 50 + rng.uniform(-0.8, 0.8)
+                    draw_mixed(page, x, base, text, rng, self.fs['m'], color=self.ink,
+                               font_path=self.cjk_font, char_gap=self.char_gap)
+                last_bottom = base + self.fs[kind] * 0.20
+                y = last_bottom + int(50 * g) + rng.uniform(-0.8, 0.8)
                 continue
             # 整行公式
-            a = formula_alpha(text, self.FS['f'], rng)
+            a = formula_alpha(text, self.fs['f'], rng)
             if a.shape[1] > self.maxw:
                 s = self.maxw / a.shape[1]
                 a = cv2.resize(a, (self.maxw, max(2, int(a.shape[0] * s))),
                                interpolation=cv2.INTER_AREA)
             paste(page, a, self.ml + 6 + int(rng.uniform(-2, 2)),
-                  y + int(rng.uniform(-2, 2)))
+                  y + int(rng.uniform(-2, 2)), color=self.ink)
             last_bottom = y + a.shape[0]
-            y = last_bottom + 26 + rng.uniform(-0.8, 0.8)
+            y = last_bottom + int(26 * g) + rng.uniform(-0.8, 0.8)
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         page.save(out_path, 'JPEG', quality=95, subsampling=0)
         return page.size

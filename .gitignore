@@ -3,3 +3,8 @@ __pycache__/
 *.jpg
 *.png
 out/
+build*/
+dist*/
+*.spec
+scripts/_*.py
+handwrite-notes*.exe

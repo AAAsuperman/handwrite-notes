@@ -14,6 +14,7 @@
 import io
 import math
 import random
+import re
 
 import cv2
 import numpy as np
@@ -159,6 +160,68 @@ def _cjk_atom(frag, size):
     return Box(w, asc, desc, lambda x, y, a=a, asc=asc: _blit(a, x, y - asc))
 
 
+def _strip_garbage(body):
+    """把复制粘贴带进来的乱码/缺字字符从公式里剔掉（连续一串压成一个空格）。
+
+    这一步必须在 mathtext 之前做：mathtext 遇到字体里没有的 Unicode 字符会画一个
+    带斜线的 dummy 方框，正是用户看到的「汉字变成奇怪符号」。
+    判定与 GUI 预检、draw_line 完全共用 he.is_bad_char()，保证提示与实际一致。
+    """
+    out, in_bad = [], False
+    for ch in body:
+        if he.is_bad_char(ch):
+            if not in_bad:
+                out.append(' ')
+                in_bad = True
+        else:
+            out.append(ch)
+            in_bad = False
+    return ''.join(out)
+
+
+def _atom_plain(frag, size):
+    """mathtext 解析失败时的兜底：逐字符用 CJK 字体直出。
+
+    复制粘贴常带进 \\^{} \\{^ 之类断裂残骸，mathtext 会抛 ParseFatalException
+    让整张图渲染失败。这里退化为逐字符渲染，保证「能写出来」优先于「结构完美」。
+    """
+    key = ('plain', frag, round(size, 2))
+    if key in _ATOM_CACHE:
+        return _ATOM_CACHE[key]
+    import re as _re
+    px = size * DPI / 72.0
+    # 兜底只画"看得见的字"：去掉 LaTeX 命令名、花括号等控制符，
+    # 绝不把 \\stackrel / \\to 之类源码字母写到图片上
+    visible = _re.sub(r'\\[a-zA-Z]+', '', frag)
+    visible = visible.replace('\\', '').replace('{', '').replace('}', '')
+    visible = visible.replace('$', '').replace('&', '')
+    boxes = []
+    for ch in visible:
+        if ch in ' \t\n':
+            boxes.append(_space(size * 0.25))
+            continue
+        if he.is_bad_char(ch):       # 兜底层同样不画乱码/缺字方框
+            boxes.append(_space(size * 0.25))
+            continue
+        try:
+            a = he.char_alpha(ch, px, random.Random(1))
+        except Exception:
+            continue
+        h, w = a.shape
+        desc = px * 0.18
+        asc = max(0.0, h - desc)
+        boxes.append(Box(w, asc, desc,
+                         lambda x, y, a=a, asc=asc: _blit(a, x, y - asc)))
+    b = _hbox(boxes, size, random.Random(1)) if boxes else _space(size * 0.3)
+    _ATOM_CACHE[key] = b
+    return b
+
+
+# 中文/全角标点：mathtext 的 rm 字体没有这些字形，会画成带斜线的 dummy 方框
+# （用户看到的「汉字变成很诡异的符号」）。遇到就改用手写中文字体逐字符直出。
+_CJK_ANY = re.compile(r'[\u2e80-\u9fff\u3000-\u303f\uff00-\uffef]')
+
+
 def _atom(frag, size):
     """一段不含结构的字符 -> Box（用 mathtext + 手写英文字体）。"""
     key = (frag, round(size, 2))
@@ -168,11 +231,18 @@ def _atom(frag, size):
         b = _cjk_atom(frag, size)
         _ATOM_CACHE[key] = b
         return b
+    if _CJK_ANY.search(frag):
+        # 含中文/全角字符的片段不能交给 mathtext，逐字符用中文字体写
+        return _atom_plain(frag, size)
     from matplotlib.font_manager import FontProperties
     from matplotlib import figure
     tex = '$' + frag + '$'
     pr = FontProperties(size=size)
-    w, h, d, _, _ = _parser().parse(tex, dpi=72, prop=pr)
+    try:
+        w, h, d, _, _ = _parser().parse(tex, dpi=72, prop=pr)
+    except Exception:
+        # 断裂/残缺 LaTeX：退化为逐字符直出，不再让整张图崩掉
+        return _atom_plain(frag, size)
     if h <= 0 or w <= 0:
         b = Box(size * 0.3, size * 0.1, size * 0.1, lambda x, y: None)
         _ATOM_CACHE[key] = b
@@ -550,6 +620,67 @@ def _group(s, i, size, rng):
     return _space(size * 0.2), i
 
 
+# ----------------------------- 逆推降级 -----------------------------
+def _read_group(s, i):
+    """从 s[i]=='{' 读一个平衡 {...}，返回 (内容, 结束下标)。"""
+    if i >= len(s) or s[i] != '{':
+        return '', i
+    d = 0
+    for j in range(i, len(s)):
+        if s[j] == '{':
+            d += 1
+        elif s[j] == '}':
+            d -= 1
+            if d == 0:
+                return s[i + 1:j], j + 1
+    return s[i + 1:], len(s)
+
+
+def _downgrade(tex):
+    """把复制粘贴常带、但 mathtext/本排版器不支持的命令，逆推降级成等价写法。
+
+    避免不支持的命令触发兜底层、把 \\stackrel 之类源码逐字写到图片上。
+    """
+    import re as _re
+    s = tex
+    # \stackrel{上}{下} / \overset{上}{下} -> 下^{上}（上方标注转上标）
+    for cmd in ('stackrel', 'overset', 'underset'):
+        pat = '\\' + cmd
+        while True:
+            k = s.find(pat)
+            if k < 0:
+                break
+            j = k + len(pat)
+            a, j = _read_group(s, j)
+            b, j = _read_group(s, j)
+            if cmd == 'underset':
+                rep = (b or '{}') + '_{' + a + '}' if a else b
+            else:
+                rep = (b or '{}') + '^{' + a + '}' if a else b
+            s = s[:k] + rep + s[j:]
+    # \xrightarrow{...} / \xleftarrow{...} -> 箭头 + 上标
+    s = _re.sub(r'\\xrightarrow\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}', r'\\to^{\1}', s)
+    s = _re.sub(r'\\xleftarrow\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}', r'\\leftarrow^{\1}', s)
+    s = s.replace(r'\xrightarrow', r'\to').replace(r'\xleftarrow', r'\leftarrow')
+    # \binom{a}{b} -> C_{a}^{b}（本排版器无二项式结构）
+    while r'\binom' in s:
+        k = s.find(r'\binom')
+        a, j = _read_group(s, k + 6)
+        b, j = _read_group(s, j)
+        s = s[:k] + 'C_{' + b + '}^{' + a + '}' + s[j:]
+    # 常见的无害控制命令，直接去掉
+    for cmd in ('displaystyle', 'textstyle', 'scriptstyle', 'limits', 'nolimits',
+                'nonumber', 'notag', 'bigl', 'bigr', 'Bigl', 'Bigr'):
+        s = s.replace('\\' + cmd, '')
+    for sp in ('\\!', '\\,', '\\;', '\\:', '\\ '):
+        s = s.replace(sp, ' ')
+    s = s.replace('\\boldsymbol', '\\mathbf').replace('\\bm', '\\mathbf')
+    # 只降级"明确已知不支持"的命令；其余命令（\frac \sqrt \mathrm \alpha …）
+    # 必须原样保留，交给排版器/mathtext 处理，否则分式、根号结构会塌陷。
+    # 真正未知的命令由 _atom_plain 兜底过滤控制符，不会把源码写进图片。
+    return s
+
+
 # ----------------------------- 入口 -----------------------------
 def render_formula(tex, size, rng, warp=0.55):
     """LaTeX（可带 $...$）-> alpha 图。"""
@@ -558,6 +689,8 @@ def render_formula(tex, size, rng, warp=0.55):
         body = body[1:]
     if body.endswith('$'):
         body = body[:-1]
+    body = _strip_garbage(body)
+    body = _downgrade(body)
     items, _ = _parse_seq(body, 0, size, rng)
     box = _hbox(items, size, rng)
     pad = int(size * 1.4)

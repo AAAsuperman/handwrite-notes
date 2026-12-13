@@ -16,6 +16,40 @@ python3.11 scripts/render_notes.py examples/prob_4_4.py out.jpg
 
 输出 `out.jpg`，固定 seed 可复现（两次渲染 MD5 一致）。
 
+## 图形界面（GUI）版 —— 小白直接用
+
+`scripts/gui_entry.py` 是带窗口的版本，不需要命令行、不需要懂 spec 格式：
+
+```bash
+pip install pillow numpy opencv-python matplotlib fonttools
+python scripts/gui_entry.py
+```
+
+- 「直接写字（推荐）」：文本框里直接打字/粘贴，每行一句，点「生成图片」出 JPG
+- 「spec 文件（高级）」：用 `.py`/`.json` 内容清单精确控制每行排版，可一键生成模板
+- 样式选项：5 种手写字体、字号、间距、纸张、墨色
+- 完全离线、不联网、不注册、不要任何 API / token
+
+中文里夹 LaTeX 命令也能正常写，例如 `⑤【高数｜麦克劳林 \ln(1+x)】`、
+`设随机变量 \lambda=2 服从泊松分布`，程序会自动把命令段当公式、汉字当手写中文分别渲染。
+
+### 打包成独立 exe
+
+先建虚拟环境并装依赖 + `pyinstaller`，然后运行仓库根目录的 `build_exe.bat`
+（或执行下面这条命令）：
+
+```bash
+pyinstaller --noconfirm --onefile --name handwrite-notes-gui --noconsole \
+  --add-data "fonts;fonts" --add-data "examples;examples" \
+  --hidden-import tkinter --hidden-import ttk --hidden-import fontTools.ttLib \
+  scripts/gui_entry.py
+```
+
+生成的 `dist/handwrite-notes-gui.exe` 拷给别人双击即可用，免装 Python。
+Windows 下 `--add-data` 用分号 `;` 分隔；Linux/macOS 用冒号 `:`。
+
+详细操作见 `GUI使用说明.txt`。
+
 ## 用作 Agent Skill
 
 把整个目录放到 `~/.codebuddy/skills/handwrite-notes/`（或任意 agent 的 skills 目录），agent 读 `SKILL.md` 即可按规范调用。跨 agent 通用：只要能读 `SKILL.md` + 跑 Python 脚本。
@@ -56,18 +90,29 @@ LINES = [
 
 ```
 SKILL.md                  # agent 入口说明
+HANDOFF.md                # 交接说明
+GUI使用说明.txt            # GUI 版图文操作说明
+build_exe.bat             # 一键打包 exe（Windows）
 scripts/
+  gui_entry.py            # 图形界面入口（打包 exe 用这个）
   render_notes.py         # 渲染入口（CLI）
   hw_engine.py            # 字形/纸张/逐字符排版
   hw_formula.py           # 手绘公式排版器（根号/分式/大括号/上下标）
-fonts/
-  XinYeNianTi.ttf         # 手写中文字体
-  HWKalam.ttf             # 手写英文字体（mathtext 用，name table 已改 ASCII 名）
+  ocr_client.py           # 可选：外部 OCR 接口（GUI 不依赖，可不用）
+fonts/                    # 手写字体（GUI 里可切换 5 种中文字体）
+  XinYeNianTi.ttf         # 默认行书
+  QingYeHand.ttf          # 清秀
+  HuaYangHand.ttf         # 圆润
+  ShenYunKai.ttf          # 楷书
+  LXGWManHei.ttf          # 黑体 / 缺字回退字体
+  HWKalam.ttf             # 手写英文字体（mathtext 用）
+  LXGWWenKai.ttf / YouZaiHand.ttf / YunYan.ttf / ZhiMangXing.ttf  # 备选字体
 references/
   内容格式.md              # spec 详细格式
   规则与自检.md            # 渲染后必须检查的项 + 踩坑记录
 examples/
   prob_4_4.py             # 完整示例（概率论习题解答）
+  公式速记_模板.py          # 20 条高数/模电公式速记 spec 模板
 ```
 
 ## 核心规则（都是踩坑换来的）
