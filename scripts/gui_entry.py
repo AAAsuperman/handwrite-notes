@@ -209,26 +209,25 @@ def parse_text(text):
     return lines
 
 
-def do_render(lines, out_path, seed=21, width=1650, wrap=26, progress=None, style=None):
-    def say(msg):
-        if progress:
-            progress(msg)
-    say('初始化引擎...')
+def make_writer(lines, seed=21, width=1650, wrap=26, style=None):
     st = style or {}
-    hw = Handwriter(page_w=width, margin_l=120, margin_r=100, seed=seed, wrap_chars=wrap,
-                    cjk_font=st.get('font'), ink=st.get('ink'), paper=st.get('paper'),
-                    font_scale=st.get('font_scale', 1.0), line_gap=st.get('line_gap', 1.0),
-                    char_gap=st.get('char_gap', 1.0), paper_pattern=st.get('pattern', '空白纸'),
-                    weight=st.get('weight', 0), jitter=st.get('jitter', True))
+    writer = Handwriter(page_w=width, margin_l=120, margin_r=100, seed=seed, wrap_chars=wrap,
+                        cjk_font=st.get('font'), ink=st.get('ink'), paper=st.get('paper'),
+                        font_scale=st.get('font_scale', 1.0), line_gap=st.get('line_gap', 1.0),
+                        char_gap=st.get('char_gap', 1.0), paper_pattern=st.get('pattern', '空白纸'),
+                        weight=st.get('weight', 0), jitter=st.get('jitter', True))
     for kind, text in lines:
-        hw.add(kind, text)
-    say('渲染中（复杂公式可能要几秒）...')
-    return hw.render(out_path)
+        writer.add(kind, text)
+    return writer
 
 
-def render(spec_path, out_path, seed=21, width=1650, wrap=26, progress=None, style=None):
+def do_render(lines, out_path, seed=21, width=1650, wrap=26, progress=None, style=None):
     if progress:
-        progress('读取 spec...')
+        progress('渲染中（复杂公式可能要几秒）...')
+    return make_writer(lines, seed, width, wrap, style).render(out_path)
+
+
+def read_spec(spec_path):
     if Path(spec_path).suffix.lower() == '.json':
         import json
         with open(spec_path, encoding='utf-8-sig') as stream:
@@ -240,7 +239,44 @@ def render(spec_path, out_path, seed=21, width=1650, wrap=26, progress=None, sty
             or row[0] not in ('h', 't', 'm', 'f', 'gap') or not isinstance(row[1], str)
             for row in lines):
         raise ValueError('spec 应包含至少一行 [类型, 文本]。类型支持 h、t、m、f、gap。')
-    return do_render(lines, out_path, seed=seed, width=width, wrap=wrap, progress=progress, style=style)
+    return lines
+
+
+def render(spec_path, out_path, seed=21, width=1650, wrap=26, progress=None, style=None):
+    if progress:
+        progress('读取 spec...')
+    return do_render(read_spec(spec_path), out_path, seed, width, wrap, progress, style)
+
+
+def export_images(writer, target, paginate, replace):
+    """Stage every page before making any exported path visible."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    plans = writer.page_plans(round(writer.page_w * 297 / 210)) if paginate else [None]
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix='.hn-export-') as temp:
+        stage = Path(temp)
+        if len(plans) == 1:
+            image = stage / target.name
+            size = writer.render(str(image), plan=plans[0])
+            if replace:
+                image.replace(target)
+            else:
+                image.rename(target)
+            return [(target, size)]
+
+        pages = stage / 'pages'
+        pages.mkdir()
+        entries = []
+        for index, plan in enumerate(plans, 1):
+            name = f'{target.stem}-{index:03d}{target.suffix}'
+            size = writer.render(str(pages / name), plan=plan)
+            entries.append((name, size))
+        folder = target.parent / f'{target.stem}（分页）'
+        index = 2
+        while folder.exists():
+            folder = target.parent / f'{target.stem}（分页 {index}）'
+            index += 1
+        pages.rename(folder)
+        return [(folder / name, size) for name, size in entries]
 
 
 def scan_garbage(text):
@@ -340,6 +376,7 @@ class App:
         self.issue_text = tk.StringVar()
         self.batch_status = tk.StringVar(value='尚未选择文本文件')
         self.kind = tk.StringVar(value='PNG')
+        self.paginate = tk.BooleanVar(value=True)
         self.resolution = tk.StringVar(value='高 · 1650 px')
 
         for i, (caption, action) in enumerate([
@@ -451,6 +488,7 @@ class App:
                      textvariable=self.kind).pack(side='left', padx=(0, 6))
         ttk.Combobox(actions, width=15, state='readonly', values=('高 · 1650 px', '中 · 1350 px', '超高 · 2000 px'),
                      textvariable=self.resolution).pack(side='left')
+        ttk.Checkbutton(actions, text='长文自动分页', variable=self.paginate).pack(side='left', padx=7)
         self.go_btn = ttk.Button(actions, text='生成手写笔记', command=self.go, style='Primary.TButton')
         self.go_btn.pack(side='right')
         self.preview_btn = ttk.Button(actions, text='预览效果', command=lambda: self.go(preview=True))
@@ -705,34 +743,84 @@ class App:
         path = path or self.last_output
         if path is None:
             return
-        try:
-            with Image.open(path) as source:
-                width = min(source.width, 800)
-                height = max(1, round(source.height * width / source.width))
-                page = source.resize((width, height), Image.Resampling.LANCZOS)
-        except OSError as exc:
-            messagebox.showerror('无法打开预览', str(exc))
-            return
+        paths = list(path) if isinstance(path, (list, tuple)) else [path]
         dialog = tk.Toplevel(self.root)
-        dialog.title(path.name)
-        dialog.geometry(f'{width + 22}x{min(height, 760)}')
-        canvas = tk.Canvas(dialog, highlightthickness=0)
-        scrollbar = ttk.Scrollbar(dialog, orient='vertical', command=canvas.yview)
-        canvas.configure(yscrollcommand=scrollbar.set, scrollregion=(0, 0, width, height))
-        scrollbar.pack(side='right', fill='y')
+        dialog.title('笔记预览')
+        dialog.geometry(f'{min(1120, self.root.winfo_screenwidth() - 68)}x'
+                        f'{min(820, self.root.winfo_screenheight() - 140)}')
+        toolbar = ttk.Frame(dialog, padding=7)
+        toolbar.pack(fill='x')
+        page_label = ttk.Label(toolbar)
+        page_label.pack(side='left', padx=(0, 8))
+        frame = ttk.Frame(dialog)
+        frame.pack(fill='both', expand=True)
+        canvas = tk.Canvas(frame, highlightthickness=0, bg=C_BG)
+        yscroll = ttk.Scrollbar(frame, orient='vertical', command=canvas.yview)
+        xscroll = ttk.Scrollbar(frame, orient='horizontal', command=canvas.xview)
+        canvas.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
+        yscroll.pack(side='right', fill='y')
+        xscroll.pack(side='bottom', fill='x')
         canvas.pack(side='left', fill='both', expand=True)
-        canvas.photo = ImageTk.PhotoImage(page, master=dialog)
-        canvas.create_image(0, 0, image=canvas.photo, anchor='nw')
-        dialog.bind('<MouseWheel>', lambda event: canvas.yview_scroll(
-            -int(event.delta / 120), 'units'))
+        fitted = tk.BooleanVar(value=True)
+        page = 0
+        pending = None
+
+        def redraw(reset=False):
+            nonlocal pending
+            pending = None
+            try:
+                with Image.open(paths[page]) as source:
+                    width = min(source.width, max(1, canvas.winfo_width())) if fitted.get() else source.width
+                    height = max(1, round(source.height * width / source.width))
+                    image = source.resize((width, height), Image.Resampling.LANCZOS)
+                canvas.photo = ImageTk.PhotoImage(image, master=dialog)
+                canvas.delete('page')
+                canvas.create_image(0, 0, image=canvas.photo, anchor='nw', tags='page')
+                canvas.configure(scrollregion=(0, 0, width, height))
+                page_label.configure(text=f'{page + 1} / {len(paths)} 页 · {width} × {height}')
+                previous.configure(state='normal' if page else 'disabled')
+                following.configure(state='normal' if page + 1 < len(paths) else 'disabled')
+                if reset:
+                    canvas.xview_moveto(0)
+                    canvas.yview_moveto(0)
+            except (OSError, Image.DecompressionBombError) as exc:
+                messagebox.showerror('无法打开预览', str(exc), parent=dialog)
+
+        def move(delta):
+            nonlocal page
+            page = max(0, min(page + delta, len(paths) - 1))
+            redraw(True)
+
+        def resize(_event):
+            nonlocal pending
+            if pending is not None:
+                canvas.after_cancel(pending)
+            pending = canvas.after(120, redraw)
+
+        previous = ttk.Button(toolbar, text='上一页', command=lambda: move(-1))
+        previous.pack(side='left')
+        following = ttk.Button(toolbar, text='下一页', command=lambda: move(1))
+        following.pack(side='left', padx=5)
+        for label, fit in [('适应宽度', True), ('100% 原尺寸', False)]:
+            ttk.Radiobutton(toolbar, text=label, variable=fitted, value=fit,
+                            command=lambda: redraw(True)).pack(side='right', padx=4)
+        canvas.bind('<Configure>', resize)
+        dialog.bind('<MouseWheel>', lambda event: canvas.yview_scroll(-int(event.delta / 120), 'units'))
 
     def pick_out(self):
+        current = Path(self.out.get().strip() or Path.home()).expanduser()
         if self.nb.index('current') == 2:
-            path = filedialog.askdirectory(title='选择批量输出目录')
+            initial = current if current.is_dir() else current.parent
+            path = filedialog.askdirectory(title='选择批量输出目录', parent=self.root,
+                                           initialdir=str(initial if initial.is_dir() else Path.home()))
         else:
             ext = '.' + self.kind.get().lower()
-            path = filedialog.asksaveasfilename(title='保存图片', defaultextension=ext,
-                                               filetypes=[(self.kind.get() + ' 图片', '*' + ext)])
+            directory = current if current.is_dir() else current.parent
+            filename = '手写笔记' + ext if current.is_dir() else current.with_suffix(ext).name
+            path = filedialog.asksaveasfilename(title='保存图片', parent=self.root,
+                                                initialdir=str(directory if directory.is_dir() else Path.home()),
+                                                initialfile=filename, defaultextension=ext,
+                                                filetypes=[(self.kind.get() + ' 图片', '*' + ext)])
         if path:
             self.out.set(path)
 
@@ -810,6 +898,7 @@ class App:
                     return
             width = int(self.resolution.get().split('·')[1].split()[0])
             style = self._style()
+            paginate = self.paginate.get()
         except (ValueError, OSError) as exc:
             messagebox.showerror('检查输入', str(exc))
             return
@@ -822,34 +911,19 @@ class App:
             outputs = []
             errors = []
             for index, (target, lines, source) in enumerate(jobs, 1):
-                temporary = None
                 try:
                     self.render_events.put(('progress', f'正在渲染 {index}/{len(jobs)}'))
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with tempfile.NamedTemporaryFile(dir=target.parent, suffix=ext, delete=False) as handle:
-                        temporary = Path(handle.name)
                     if isinstance(source, Path):
                         raw = source.read_text(encoding='utf-8-sig').strip()
                         lines = parse_text(raw)
                         if not lines:
                             raise ValueError('文本为空。')
                     if lines is None:
-                        size = render(source, str(temporary), seed=seed, width=width, style=style)
-                    else:
-                        size = do_render(lines, str(temporary), seed=seed, width=width, style=style)
-                    if mode == 2:
-                        temporary.rename(target)
-                    else:
-                        temporary.replace(target)
-                    outputs.append((target, size))
+                        lines = read_spec(source)
+                    writer = make_writer(lines, seed=seed, width=width, style=style)
+                    outputs.extend(export_images(writer, target, paginate, replace=(mode != 2)))
                 except Exception as exc:
                     errors.append(f'{target.name}：{exc}')
-                finally:
-                    if temporary is not None:
-                        try:
-                            temporary.unlink(missing_ok=True)
-                        except OSError:
-                            pass
             self.render_events.put(('done', (outputs, errors, preview)))
 
         threading.Thread(target=work, daemon=True).start()
@@ -871,12 +945,13 @@ class App:
             if outputs:
                 path, (width, height) = outputs[-1]
                 if preview:
-                    self.show_preview(path)
-                    self.status.set(f'预览 · {width} × {height}')
+                    self.show_preview([item[0] for item in outputs])
+                    self.status.set(f'预览 · 共 {len(outputs)} 页')
                 else:
                     self.last_output = path
                     self.history.extend(item[0] for item in outputs)
-                    self.status.set(f'已保存 {len(outputs)} 张 · {path}')
+                    location = path.parent if len(outputs) > 1 else path
+                    self.status.set(f'已保存 {len(outputs)} 张 · {location}')
             if errors:
                 self.status.set(f'已保存 {len(outputs)} 张，{len(errors)} 项失败。')
                 messagebox.showerror('渲染失败', '\n'.join(errors[:8]))
@@ -884,12 +959,13 @@ class App:
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == '--render-demo':
+    if len(sys.argv) == 3 and sys.argv[1] in {'--render-demo', '--render-demo-pages'}:
         output = Path(sys.argv[2])
         if output.suffix.lower() not in {'.png', '.jpg', '.jpeg'}:
             raise ValueError('示例输出路径需要使用 .png 或 .jpg 扩展名。')
         example = Path(getattr(sys, '_MEIPASS', Path(HERE).parent), 'examples', 'prob_4_4.py')
-        render(str(example), str(output), style={'pattern': '方格纸'})
+        writer = make_writer(read_spec(str(example)), style={'pattern': '方格纸'})
+        export_images(writer, output, paginate=(sys.argv[1] == '--render-demo-pages'), replace=True)
         return
     if sys.platform == 'win32':
         from ctypes import windll

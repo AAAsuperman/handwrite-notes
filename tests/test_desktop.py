@@ -4,7 +4,7 @@ import tkinter as tk
 from unittest.mock import patch
 from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from gui_entry import App, scan_garbage
+from gui_entry import App, export_images, make_writer, scan_garbage
 
 
 class DesktopWorkflow(unittest.TestCase):
@@ -66,6 +66,41 @@ class DesktopWorkflow(unittest.TestCase):
                 error.assert_not_called()
                 preview.assert_called_once()
                 self.assertEqual(app.last_output, old)
+
+    def test_long_note_paginates_and_keeps_all_206_rows(self):
+        import numpy as np
+
+        lines = [('t', '笔记') for _ in range(206)]
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp, '长笔记.png')
+            writer = make_writer(lines, width=1350)
+            pages = export_images(writer, target, paginate=True, replace=True)
+            self.assertGreater(len(pages), 1)
+            self.assertEqual(pages[0][0].parent.name, '长笔记（分页）')
+            def rendered_lines(path):
+                with Image.open(path) as image:
+                    self.assertEqual(image.width, 1350)
+                    sample = np.asarray(image.crop((105, 0, 300, image.height)))
+                ink_rows = np.flatnonzero(np.any(sample[:, :, 0] < 120, axis=1))
+                return int(bool(ink_rows.size)) + int(np.count_nonzero(np.diff(ink_rows) > 24))
+            self.assertEqual(sum(rendered_lines(path) for path, _ in pages), 206)
+            full_image, = export_images(writer, target, paginate=False, replace=True)
+            self.assertEqual(full_image[0], target)
+            self.assertEqual(rendered_lines(target), 206)
+
+    def test_save_dialog_opens_with_path_and_filename(self):
+        app = self.app
+        app.nb.select(0)
+        self.root.update()
+        app.kind.set('PNG')
+        with tempfile.TemporaryDirectory() as temp:
+            destination = Path(temp, '课程笔记.png')
+            app.out.set(str(destination))
+            with patch('gui_entry.filedialog.asksaveasfilename', return_value='') as picker:
+                app.pick_out()
+            self.assertEqual(picker.call_args.kwargs['initialfile'], '课程笔记.png')
+            self.assertEqual(Path(picker.call_args.kwargs['initialdir']), destination.parent)
+            self.assertEqual(app.out.get(), str(destination))
 
     def test_batch_keeps_inputs_and_generates_two_pngs(self):
         with tempfile.TemporaryDirectory() as temp, patch('gui_entry.messagebox.showerror') as error:

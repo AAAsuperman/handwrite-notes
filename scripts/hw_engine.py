@@ -68,13 +68,16 @@ def _init_mathtext():
 # ----------------------------- 纸张 -----------------------------
 def make_paper(w, h, seed, paper=PAPER):
     rng = np.random.default_rng(seed)
-    base = np.zeros((h, w, 3), np.float32)
-    base[..., 0], base[..., 1], base[..., 2] = paper
     small = rng.normal(0, 1.4, (max(2, h // 50), max(2, w // 50))).astype(np.float32)
     tex = cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC)
-    tex = cv2.GaussianBlur(tex, (0, 0), 2)[..., None]
-    noise = rng.normal(0, 0.7, (h, w)).astype(np.float32)[..., None]
-    return Image.fromarray(np.clip(base + tex + noise, 0, 255).astype(np.uint8))
+    tex = cv2.GaussianBlur(tex, (0, 0), 2, dst=tex)
+    result = np.empty((h, w, 3), dtype=np.uint8)
+    for start in range(0, h, 256):
+        end = min(h, start + 256)
+        noise = rng.normal(0, 0.7, (end - start, w)).astype(np.float32)
+        for channel, value in enumerate(paper):
+            result[start:end, :, channel] = np.clip(value + tex[start:end] + noise, 0, 255)
+    return Image.fromarray(result)
 
 
 def draw_paper_pattern(page, pattern, color):
@@ -429,27 +432,51 @@ class Handwriter:
                 plan.append((kind, text))
         return plan
 
-    def _measure(self, plan):
+    def _row_heights(self, plan):
+        """Bounds include the actual baseline advance and spacing in render()."""
         g = self.line_gap
-        h = 110
         for kind, text in plan:
             if kind == 'f':
                 a = formula_alpha(text, self.fs['f'], random.Random(1), warp=0)
+                height = a.shape[0]
                 if a.shape[1] > self.maxw:
-                    a = cv2.resize(a, (self.maxw, max(2, int(a.shape[0] * self.maxw / a.shape[1]))),
-                                   interpolation=cv2.INTER_AREA)
-                h += (max(self.LH['f'], a.shape[0] + 46) + 8) * g
+                    height = max(2, int(height * self.maxw / a.shape[1]))
+                yield height + math.ceil(28 * g) + 3
+            elif kind == 'h':
+                yield math.ceil(self.fs[kind] + 54 * g + 6)
+            elif kind == 'gap':
+                yield math.ceil((self.LH['gap'] + 28) * g)
             else:
-                # gap 没有字号（不在 FS 里），只按行距缩放
-                scale = self.fs[kind] / self.FS[kind] if kind in self.fs else 1.0
-                h += self.LH.get(kind, 80) * max(g, scale)
-        return int(h + 110)
+                yield math.ceil(1.06 * self.fs[kind] + 50 * g + 2)
 
-    def render(self, out_path):
-        rng = random.Random(self.seed)
+    def page_plans(self, page_height):
+        """Keep an entire paragraph line or display formula on the same page."""
+        groups = []
+        page = []
+        used = 220
         plan = self._plan()
+        for row, height in zip(plan, self._row_heights(plan)):
+            if page and used + height > page_height:
+                groups.append(page)
+                page, used = [], 220
+            if page or row[0] != 'gap':
+                page.append(row)
+                used += height
+        if page:
+            groups.append(page)
+        return groups or [plan]
+
+    def render(self, out_path, *, plan=None):
+        rng = random.Random(self.seed)
+        if plan is None:
+            plan = self._plan()
         g = self.line_gap
-        page = make_paper(self.page_w, int(self._measure(plan)), seed=self.seed, paper=self.paper)
+        height = 220 + sum(self._row_heights(plan))
+        if os.path.splitext(out_path)[1].lower() in {'.jpg', '.jpeg'} and height > 65000:
+            raise ValueError('长图超过 JPG 的高度限制。请开启长文分页或选择 PNG。')
+        if self.page_w * height > 80_000_000:
+            raise ValueError('单张图片过大。请开启长文分页，或将特长公式拆成多个公式块。')
+        page = make_paper(self.page_w, height, seed=self.seed, paper=self.paper)
         if self.paper_pattern != '空白纸':
             draw_paper_pattern(page, self.paper_pattern, self.paper)
         y = 70
