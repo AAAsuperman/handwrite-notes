@@ -12,6 +12,15 @@ import hw_formula as hf
 
 
 class FormulaFontTests(unittest.TestCase):
+    def test_greek_uses_writer_ink_and_original_formula_variation(self):
+        with patch.object(hf, '_font_atom', side_effect=AssertionError('printed Greek')):
+            box = hf._cjk_atom(r'\theta', 21)
+        self.assertGreater(box.w, 0)
+        with patch.object(he, 'warp_alpha', wraps=he.warp_alpha) as warp:
+            hf.render_formula(r'$\theta_1+\theta_2$', 21, random.Random(7),
+                              font_path=he.FONT_CJK)
+            self.assertAlmostEqual(warp.call_args.args[2], 0.55)
+
     def test_prose_tail_balanced_without_losing_content(self):
         text='测量前应先调节仪器使光路清晰。'
         lines=he.wrap(text,13)

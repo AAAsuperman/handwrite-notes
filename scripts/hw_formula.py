@@ -229,12 +229,13 @@ _GREEK = {
 
 def _cjk_atom(frag, size):
     """希腊字母/箭头 -> 用新叶念体字形（和正文同一套笔形），避免回退到印刷体。"""
-    ch = _GREEK[frag.strip()]
+    ch = _GREEK.get(frag.strip(), frag.strip())
     px = size * DPI / 72.0                      # mathtext 字号 pt -> 像素
-    selected = _font_atom(ch, size)
-    if selected is not None:
-        return selected
-    a = he.char_alpha(ch, px, random.Random(1), jitter=False)
+    # The selected font's Greek glyph may be a formal upright symbol even when
+    # its Han glyphs look handwritten. Keep the proven writer glyph here.
+    # Greek ink needs the same visual x-height as adjacent handwritten digits.
+    glyph_px = px * (1.28 if ch in 'θφϕαβγδπσμω' else 1.0)
+    a = he.char_alpha(ch, glyph_px, random.Random(1), jitter=False)
     # 新叶念体的大写希腊字母/求和号偏宽，和 Kalam 数字放一起会顶到旁边 -> 横向收窄
     if ch in 'ΦΨΩΣΔΠΛΘΓ':
         a = cv2.resize(a, (max(2, int(a.shape[1] * 0.80)),
@@ -331,7 +332,7 @@ def _atom(frag, size):
         if hand is not None:
             _ATOM_CACHE[key] = hand
             return hand
-    if frag.strip() in _GREEK:
+    if frag.strip() in _GREEK or frag.strip() in _GREEK.values():
         b = _cjk_atom(frag, size)
         _ATOM_CACHE[key] = b
         return b
@@ -918,5 +919,7 @@ def _render_formula(tex, size, rng, warp=0.55):
     if warp:
         # Structural pen paths already vary. Fine raster warping made clean
         # lines and small superscripts visibly tremble.
-        a = he.warp_alpha(a, rng, min(warp * 0.15, 0.10))
+        greek_ink = (any(token in _GREEK for token in re.findall(r'\\[A-Za-z]+', body))
+                     or any(ch in body for ch in 'θφϕαβγδπσμω'))
+        a = he.warp_alpha(a, rng, min(warp, 0.55) if greek_ink else min(warp * 0.15, 0.10))
     return np.clip(a * rng.uniform(0.95, 1.0), 0, 1)
