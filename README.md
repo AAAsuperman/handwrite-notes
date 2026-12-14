@@ -162,7 +162,7 @@ python -m pip install -r requirements.txt pyinstaller
 python -m unittest discover -s tests -v
 ```
 
-输出为 `dist/HandwriteNotes-win-x64.exe`。打包只收录界面使用的字体和图标，并省去 OpenCV 的视频插件。旧版可从 GitHub Releases 的 `v2.0.1-gui` 下载。
+当前构建输出为 `dist/HandwriteNotes-v2.1.4-win-x64.exe`，Windows 文件属性也显示版本 `2.1.4`。打包只收录界面使用的字体和图标，并省去 OpenCV 的视频插件。旧版可从 GitHub Releases 的 `v2.0.1-gui` 下载。每次发布请同时更新 `HandwriteNotes.spec`、`build_exe.bat` 与 `packaging/version_info.txt` 的版本号。
 # 逐字与公式笔迹变化补充
 
 正文与公式统一字风：桌面选择的字体会传入整行公式、行内公式以及分页测量。
