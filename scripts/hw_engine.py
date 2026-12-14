@@ -582,6 +582,14 @@ def _vary_math_marks(alpha, generator, strength, size):
             dx = lean*.45*u*amount
         warped = cv2.remap(tile, (xx+dx).astype(np.float32), (yy+dy).astype(np.float32), cv2.INTER_LINEAR,
                            borderMode=cv2.BORDER_REPLICATE)
+        # 大字形（X、Φ、括号）再加一点旋转/缩放，光靠曲率看不出差别
+        if max(w, h) > 0.5 * size:
+            ang = generator.uniform(-5.5, 5.5) * amount
+            sc = 1.0 + generator.uniform(-0.09, 0.09) * amount
+            cx, cy = (x - left) + w / 2.0, (y - top) + h / 2.0
+            M = cv2.getRotationMatrix2D((cx, cy), ang, sc)
+            warped = cv2.warpAffine(warped, M, (tile.shape[1], tile.shape[0]),
+                                    flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         result[region] = np.clip(warped * (1 + .065*pressure*amount), 0, 1)
     return result
 
