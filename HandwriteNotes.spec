@@ -7,6 +7,9 @@ fonts = [
 ]
 assets = [(str(root / "fonts" / file), "fonts") for file in fonts]
 assets += [(str(root / folder), folder) for folder in ("assets", "examples")]
+# 笔画引擎的预热缓存（没有也能跑，首次会联网取字形）
+if (root / ".stroke-cache").is_dir():
+    assets.append((str(root / ".stroke-cache"), ".stroke-cache"))
 
 a = Analysis(
     [str(root / "scripts" / "gui_entry.py")],

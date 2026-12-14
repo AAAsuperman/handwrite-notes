@@ -103,19 +103,59 @@ def draw_paper_pattern(page, pattern, color):
             draw.line((x, 0, x, page.height), fill=rule, width=1)
 
 
+def detect_rules(page, min_gap=28, max_gap=260):
+    """从纸张图里找横线：返回 (首线 y, 线距) 或 None。
+
+    做法：按行求"比整页中位数暗"的像素比例，取比例高的行做候选，
+    再按间距聚类求中位间距。
+    """
+    import numpy as np
+    g = np.asarray(page.convert("L"), dtype=np.float32)
+    h, w = g.shape
+    if h < 40 or w < 40:
+        return None
+    # 只看中间 70% 宽度，避开装订线/边缘
+    band = g[:, int(w * 0.15):int(w * 0.85)]
+    row = band.mean(axis=1)
+    med = float(np.median(row))
+    dark = (row < med - 6.0).astype(np.float32)
+    # 3 行滑动平均，避免噪点
+    k = np.ones(3, dtype=np.float32) / 3.0
+    score = np.convolve(dark, k, mode="same")
+    idx = np.nonzero(score > 0.55)[0]
+    if len(idx) < 3:
+        return None
+    # 聚类成线（相邻行合并）
+    groups, cur = [], [idx[0]]
+    for v in idx[1:]:
+        if v - cur[-1] <= 3:
+            cur.append(v)
+        else:
+            groups.append(int(np.mean(cur)))
+            cur = [v]
+    groups.append(int(np.mean(cur)))
+    if len(groups) < 3:
+        return None
+    gaps = np.diff(groups)
+    gaps = gaps[(gaps >= min_gap) & (gaps <= max_gap)]
+    if len(gaps) < 2:
+        return None
+    spacing = int(round(float(np.median(gaps))))
+    # 首线：能整除到线距上的第一根
+    return int(groups[0]), int(spacing)
+
+
 def load_paper_image(path, w, h):
     """用自己的纸张照片当背景：按页面宽度缩放，高度不够就纵向平铺。"""
     from PIL import Image as _Image
     src = _Image.open(path).convert("RGB")
-    scale = w / float(src.width)
-    sw, sh = max(2, int(round(src.width * scale))), max(2, int(round(src.height * scale)))
-    tile = src.resize((sw, sh), _Image.LANCZOS)
-    page = _Image.new("RGB", (w, h))
-    y = 0
-    while y < h:
-        page.paste(tile, (0, y))
-        y += sh
-    return page
+    # cover：等比放大到铺满，再居中裁切 —— 不平铺、不出接缝
+    scale = max(w / float(src.width), h / float(src.height))
+    sw, sh = max(w, int(round(src.width * scale))), max(h, int(round(src.height * scale)))
+    big = src.resize((sw, sh), _Image.LANCZOS)
+    left = (sw - w) // 2
+    top = (sh - h) // 2
+    return big.crop((left, top, left + w, top + h))
 
 
 # ----------------------------- 字形 -----------------------------
@@ -467,6 +507,7 @@ class Handwriter:
         self.paper = paper or PAPER
         self.paper_pattern = paper_pattern
         self.paper_image = paper_image or None
+        self.paper_rules = None      # (首线 y, 线距)，导入纸张时自动检测
         self.weight = weight
         self.jitter = jitter
         global STROKE_MODE, STROKE_HAND, STROKE_PEN
@@ -545,7 +586,22 @@ class Handwriter:
         if self.page_w * height > 80_000_000:
             raise ValueError('单张图片过大。请开启长文分页，或将特长公式拆成多个公式块。')
         if self.paper_image and os.path.isfile(self.paper_image):
+            from PIL import Image as _Im
+            with _Im.open(self.paper_image) as _src:
+                img_h = int(round(_src.height * self.page_w / float(_src.width)))
+            height = max(height, img_h)
             page = load_paper_image(self.paper_image, self.page_w, height)
+            rules = detect_rules(page)
+            if rules:
+                self.paper_rules = rules
+                # 线距换算成行距倍数，并让第一行压在首线上
+                want = rules[1]
+                per = self.fs['t'] * 1.06
+                if want > per:
+                    g = max(0.25, min(3.0, (want - per) / 50.0))
+                else:
+                    g = 0.25
+                y = max(0, rules[0] - self.fs['t'] * 0.86)
         else:
             page = make_paper(self.page_w, height, seed=self.seed, paper=self.paper)
             if self.paper_pattern != '空白纸':
