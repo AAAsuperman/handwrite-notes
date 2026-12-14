@@ -484,7 +484,9 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
 
 def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.37, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True, stroke_pack=None, variant_history=None):
     """行内混排：$...$ 走公式排版，其余逐字符手写。"""
-    parts = text.split('
+    parts = text.split('$')
+    cx = float(x)
+    history = {} if variant_history is None else variant_history
     for i, part in enumerate(parts):
         if not part:
             continue
