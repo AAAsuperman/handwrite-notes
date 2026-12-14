@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 import os
 import urllib.parse
 import urllib.request
@@ -20,11 +21,29 @@ from typing import Iterable, Sequence
 
 import numpy as np
 
+# PyInstaller 打包后资源在 _MEIPASS；开发时在仓库根
+_BASE = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
 # ---------------------------------------------------------------- 数据
 
 HZ_BASE = 0.88          # 汉字 em 框底部到基线的位置
 HZ_ADV = 0.86           # 汉字步进
-_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.stroke-cache')
+
+
+def _user_data_dir() -> str:
+    """可写的用户数据目录（打包后不能往 _MEIPASS 里写）。"""
+    appdata = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or os.path.expanduser("~")
+    path = os.path.join(appdata, "HandwriteNotes")
+    try:
+        os.makedirs(path, exist_ok=True)
+    except Exception:
+        path = os.path.expanduser("~")
+    return path
+
+
+_BUNDLED_CACHE = os.path.join(_BASE, '.stroke-cache')
+_CACHE_DIR = os.path.join(_user_data_dir(), '.stroke-cache')
 _CDN = 'https://cdn.jsdelivr.net/npm/hanzi-writer-data@2.0.1/{ch}.json'
 
 
@@ -42,6 +61,10 @@ def _cache_path(ch: str) -> str:
 def load_medians(ch: str, timeout: float = 20.0) -> list[list[list[float]]] | None:
     """取某个字的笔画中线（0..1024 画布坐标，y 向下）。取不到返回 None。"""
     path = _cache_path(ch)
+    if not os.path.isfile(path):
+        bundled = os.path.join(_BUNDLED_CACHE, '%s.json' % ch)
+        if os.path.isfile(bundled):
+            path = bundled
     if os.path.isfile(path):
         try:
             with open(path, 'r', encoding='utf-8') as f:
@@ -82,7 +105,7 @@ def medians_to_em(medians: Sequence[Sequence[Sequence[float]]]) -> list[list[lis
 
 # ---------------------------------------------------------------- 拉丁字母 / 数字
 
-LATIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "latin")
+LATIN_DIR = os.path.join(_BASE, "assets", "latin")
 LATIN_K = 1.1          # 单线字体 1000 单位 -> em
 _LATIN_CACHE: dict[str, dict] = {}
 
@@ -159,6 +182,53 @@ SYMBOLS = {
                                      [0.24, -0.01], [0.36, -0.06], [0.40, -0.22], [0.38, -0.40], [0.30, -0.50]]]},
 }
 
+
+# ---------------------------------------------------------------- 公式排版用的小工具
+
+_adv_cache: dict = {}
+
+
+def glyph_advance(ch: str, size_px: float):
+    """某个字符的步进（px）；没有字形数据返回 None。"""
+    key = ch
+    if key in _adv_cache:
+        adv_em = _adv_cache[key]
+    else:
+        adv_em = None
+        if is_hanzi(ch):
+            adv_em = HZ_ADV
+        else:
+            g = load_latin(LATIN_FONT).get(ch) or SYMBOLS.get(ch)
+            if g:
+                adv_em = g["adv"]
+        _adv_cache[key] = adv_em
+    return None if adv_em is None else adv_em * size_px
+
+
+def blit(canvas: np.ndarray, alpha: np.ndarray, x: int, y: int) -> None:
+    """把 alpha 贴到画布（取最大值），自动裁边。"""
+    if alpha is None or alpha.size == 0:
+        return
+    H, W = canvas.shape
+    h, w = alpha.shape
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(W, x + w), min(H, y + h)
+    if x0 >= x1 or y0 >= y1:
+        return
+    sub = alpha[y0 - y:y1 - y, x0 - x:x1 - x]
+    region = canvas[y0:y1, x0:x1]
+    canvas[y0:y1, x0:x1] = np.maximum(region, sub)
+
+
+def stroke_line(canvas: np.ndarray, pts, width: float, rng) -> None:
+    """手画一条直线（带轻微抖动），用于分数线、根号横。"""
+    pts = [[float(p[0]), float(p[1])] for p in pts]
+    wob = rng.normal(0, width * 0.25, size=(len(pts), 2))
+    pts = [[p[0] + w[0], p[1] + w[1]] for p, w in zip(pts, wob)]
+    radii = [width * 0.5] * len(pts)
+    stamp_stroke(canvas, pts, radii)
+
+
 # ---------------------------------------------------------------- 手写参数
 
 @dataclass
@@ -190,6 +260,9 @@ HANDS = {
     "工整":   (dict(size=0.008, rot=0.008, slant=0.015, slant_jit=0.008, base=0.008, dx=0.006,
                    stroke_move=0.004, stroke_rot=0.015, stroke_scale=0.020, wobble=0.002,
                    adv_jit=0.020, warp=0.010), 0.038, 1.00),
+    "自然":   (dict(size=0.050, rot=0.045, slant=0.090, slant_jit=0.030, base=0.032, dx=0.022,
+                   stroke_move=0.016, stroke_rot=0.055, stroke_scale=0.055, wobble=0.006,
+                   adv_jit=0.090, warp=0.036), 0.046, 0.99),
     "标准":   (dict(), 0.045, 1.00),
     "行书":   (dict(size=0.030, rot=0.030, slant=0.150, slant_jit=0.035, base=0.028, dx=0.018,
                    stroke_move=0.014, stroke_rot=0.050, stroke_scale=0.050, adv_jit=0.060,
@@ -403,20 +476,25 @@ def pen_polygon(pts: Sequence[Sequence[float]], width: float, pen: Pen,
 # ---------------------------------------------------------------- 成图
 
 def stroke_radii(n: int, width: float, pen: Pen, rng: np.random.Generator) -> list[float]:
-    """沿笔画的半径序列：起笔略收、中段满、收笔出锋。
+    """沿笔画的半径序列：模拟真人下笔的"压力曲线"。
 
-    粗细必须"平滑变化"——逐点随机会让同一页里笔画一粗一细，肉眼很跳。
-    这里的波动是低频正弦（整笔一个周期），幅度只有 ±3%。
+    起笔轻 -> 行笔重 -> 收笔出锋，整笔再叠一点低频起伏。
+    这样笔画中间粗、两头细，才不像马克笔画出来的等宽线。
     """
     if n <= 1:
         return [width * 0.5]
+
     t = np.linspace(0.0, 1.0, n)
-    head = np.clip(0.72 + t * 3.0, 0.0, 1.0)
-    tail = np.clip(1.0 - np.maximum(0.0, t - 0.86) * 3.2, 0.35, 1.0)
-    phase = rng.uniform(0.0, 6.283)
-    freq = rng.uniform(0.6, 1.2)
-    smooth = 1.0 + 0.03 * np.sin(t * freq * 6.283 + phase)
-    radius = width * 0.5 * head * tail * smooth
+    # 压力：两端轻、中间重（sin 曲线，0.45 起，1.15 峰）
+    press = 0.45 + 0.70 * np.sin(np.pi * t) ** 0.65
+    # 入笔要快（前 12% 就满），收笔拉长出锋（最后 18%）
+    head = np.clip(0.55 + t * 5.5, 0.0, 1.0)
+    tail = np.clip(1.0 - np.maximum(0.0, t - 0.82) * 3.4, 0.10, 1.0)
+    # 整笔的低频起伏 + 每一笔整体粗细略有不同
+    wave = 1.0 + 0.05 * np.sin(t * rng.uniform(0.8, 1.6) * 6.283 + rng.uniform(0.0, 6.283))
+    stroke_w = width * rng.uniform(0.93, 1.07)
+
+    radius = stroke_w * 0.5 * press * head * tail * wave
     return [float(r) for r in radius]
 
 
