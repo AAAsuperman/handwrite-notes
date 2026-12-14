@@ -254,15 +254,47 @@ def paste(page, a, px, py, color=INK, weight=0):
 
 
 # ----------------------------- 公式 -----------------------------
+GREEK_MAP = {
+    "α": r"\alpha", "β": r"\beta", "γ": r"\gamma", "δ": r"\delta", "ε": r"\epsilon",
+    "η": r"\eta", "θ": r"\theta", "λ": r"\lambda", "μ": r"\mu", "π": r"\pi",
+    "ρ": r"\rho", "σ": r"\sigma", "τ": r"\tau", "φ": r"\phi", "ω": r"\omega",
+    "Δ": r"\Delta", "Σ": r"\Sigma", "Ω": r"\Omega", "Φ": r"\Phi", "Λ": r"\Lambda",
+    "≈": r"\approx", "×": r"\times", "÷": r"\div", "≤": r"\leq", "≥": r"\geq",
+    "≠": r"\neq", "±": r"\pm", "∞": r"\infty", "→": r"\rightarrow",
+}
+FUNC_NAMES = ("arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
+              "sin", "cos", "tan", "cot", "sec", "csc", "log", "ln", "exp", "max", "min", "lim")
+
+
+def _sanitize_tex(tex: str) -> str:
+    """把用户手写的 TeX 变成 matplotlib 认的写法。"""
+    import re
+    t = tex.strip()
+    if t.startswith("$") and t.endswith("$"):
+        t = t[1:-1]
+    # 全角 -> 半角
+    trans = {"（": "(", "）": ")", "，": ",", "：": ":", "＝": "=", "＋": "+",
+             "－": "-", "／": "/", "　": " "}
+    for k, v in trans.items():
+        t = t.replace(k, v)
+    # Unicode 希腊字母/运算符 -> 命令
+    for k, v in GREEK_MAP.items():
+        t = t.replace(k, v)
+    # 函数名加反斜杠（没加的才加）
+    for name in FUNC_NAMES:
+        t = re.sub(r"(?<![\\a-zA-Z])" + name + r"(?![a-zA-Z])", lambda m: "\\" + m.group(0), t)
+    # rac 后面没花括号的简单参数（rac ab -> rac{a}{b}）
+    t = re.sub(r"\\frac\s*([A-Za-z0-9])\s*([A-Za-z0-9])", r"\\frac{\1}{\2}", t)
+    return t
+
+
 def _mathtext_alpha(tex, size):
     """用 matplotlib mathtext 官方排版渲染公式，返回 alpha（位置不会错乱）。"""
     import numpy as np
     from matplotlib.mathtext import MathTextParser
     from matplotlib.font_manager import FontProperties
     _init_mathtext()
-    body = tex.strip()
-    if body.startswith('$') and body.endswith('$'):
-        body = body[1:-1]
+    body = _sanitize_tex(tex)
     dpi = 100
     parser = MathTextParser('agg')
     try:
@@ -554,7 +586,9 @@ class Handwriter:
         if stroke:
             import hw_stroke as _hs
             STROKE_HAND, _pen_w = _hs.hand_preset(stroke_hand or "标准")
-            STROKE_PEN = _hs.Pen(width=_pen_w)
+            # 「粗细」直接调笔宽：细 0.85 / 适中 1.0 / 粗 1.25
+            _w = {1: 1.28, 0: 1.0}.get(int(weight or 0), 0.86)
+            STROKE_PEN = _hs.Pen(width=_pen_w * _w)
         self.fs = {k: max(8, int(round(v * font_scale))) for k, v in self.FS.items()}
         self.line_gap = line_gap
         self.char_gap = char_gap
