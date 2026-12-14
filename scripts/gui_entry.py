@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
-"""GUI 入口：双击 exe 弹窗。支持「直接写字」「spec 文件」两种模式。"""
+"""GUI 入口：双击 exe 弹窗。支持「正文编辑」「spec 文件」两种模式。"""
 import os, sys, threading, re
+import json
 import queue
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -18,14 +20,14 @@ from hw_engine import Handwriter
 from render_notes import load_spec
 
 # ---- 视觉主题 ----
-C_BG = '#f2f6fc'          # 窗口底色
+C_BG = '#eff1f0'          # 窗口底色
 C_CARD = '#ffffff'        # 卡片白
-C_PRIMARY = '#1769e8'     # 主色（蓝）
-C_PRIMARY_D = '#1f63d6'
+C_PRIMARY = '#176758'     # 主色（蓝）
+C_PRIMARY_D = '#104b41'
 C_ACCENT = '#7a4fd6'      # 强调（紫）
-C_TEXT = '#142744'        # 正文
-C_SUB = '#6b7a8d'         # 次要文字
-C_LINE = '#dce4ef'        # 分隔线
+C_TEXT = '#202e2c'        # 正文
+C_SUB = '#60716e'         # 次要文字
+C_LINE = '#e1e7e5'        # 分隔线
 C_OK = '#1aa06d'
 FONT = 'Microsoft YaHei'
 
@@ -191,11 +193,14 @@ def _clean_display_tex(s: str) -> list:
     s = _unwrap_cmd(s, "boxed")
     s = _re.sub(r"\\begin\{(aligned|aligned\*|gathered|split|array)\}(\{[^}]*\})?", "", s)
     s = _re.sub(r"\\end\{(aligned|aligned\*|gathered|split|array)\}", "", s)
+    had_alignment = "&" in s
     s = s.replace("&", "")
     s = _re.sub(r"\\operatorname\{([\w\u4e00-\u9fff]+)\}", r"\\mathrm{\1}", s)
     s = _re.sub(r"\\qquad|\\quad", r"\\;", s)
-    s = _re.sub(r"\r?\n", r"\\\\", s)      # 原始换行也当作公式换行
-    rows = _re.split(r"\\\\", s)
+    if r"\\" in s or had_alignment:
+        rows = s.replace("\n", " ").split(r"\\")
+    else:
+        rows = s.splitlines()
     out = []
     for r in rows:
         r = r.strip()
@@ -225,11 +230,43 @@ def _normalize_tex_blocks(text: str) -> str:
     """把 \[ \] / \( \) 统一成 $...$，并把 aligned 拆成多行公式。"""
     def repl_display(m):
         rows = _clean_display_tex(m.group(1))
-        return "\n" + "\n".join(rows) + "\n"
+        return "\n".join(rows)
 
     text = _re.sub(r"\\\[(.*?)\\\]", repl_display, text, flags=_re.S)
     text = _re.sub(r"\\\((.*?)\\\)", lambda m: "$" + m.group(1).strip() + "$", text, flags=_re.S)
-    return text
+    return _re.sub(r"(\\begin\{aligned\*?\}.*?\\end\{aligned\*?\})", repl_display, text, flags=_re.S)
+
+
+def _paste_math(text):
+    text = _re.sub(r"\\[dt]frac\b|\\[dt]frac(?=\d)", lambda _: r"\frac", text)
+    text = _re.sub(r"\\frac\s*(\d)\s*(\d)", r"\\frac{\1}{\2}", text)
+    text = text.replace(r"\boldsymbol", "")
+    text = _re.sub(r"\\bar\s*([A-Za-z])", r"\\bar{\1}", text)
+    text = _re.sub(r"\\(le|ge)\b", r"\\\1q", text)
+    text = _re.sub(r"(?m)(\\qquad|\\quad)[ \t]*\n[ \t]*(?=[A-Za-z\\=])", r"\1 ", text)
+    text = _re.sub(r"(?m)([^\n$])\n[ \t]*(?==)", r"\1 ", text)
+    lines = []
+    for line in text.split("\n"):
+        if r"\text" in line or r"\mathrm" in line:
+            lines.append(line)
+            continue
+        if "$" not in line and _re.search(r"[\u4e00-\u9fff（）]",line) and "\\" in line:
+            parts = _re.split(r"([\u4e00-\u9fff，。：；（）]+)", line)
+            for k in range(0,len(parts),2):
+                part = parts[k].strip()
+                if "\\" in part or "=" in part or part.isascii() and part.isalpha():
+                    parts[k] = "$" + part + "$"
+            line = "".join(parts)
+            line = _re.sub(r"^（\$([0-9]+)\$）\$",r"$(\1)\\; ",line)
+        elif "$" not in line and "\\" in line and not _HAN_RE.search(line) and not line.rstrip().endswith((",",r"\quad")):
+            line = "$" + line.strip() + "$"
+        if "$" in line and r"\bar{" in line:
+            pieces = line.split("$")
+            for k in range(0,len(pieces),2):
+                pieces[k] = _re.sub(r"\\bar\{[A-Za-z]\}",lambda m: "$"+m[0]+"$",pieces[k])
+            line = "$".join(pieces)
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def parse_text(text, *, source_spans=None):
@@ -245,7 +282,7 @@ def parse_text(text, *, source_spans=None):
 
     连续的多行公式环境（\\begin...\\end 或含 & \\ 的行）会合并成一个公式块。
     """
-    text = _normalize_tex_blocks(text)
+    text = _paste_math(_normalize_tex_blocks(he.normalize_overline(text)))
     raw_lines = text.split("\n")
     lines = []
     i = 0
@@ -330,7 +367,7 @@ def make_writer(lines, seed=21, width=1650, wrap=26, style=None, *, source_spans
                         weight=st.get('weight', 0), jitter=st.get('jitter', True),
                         stroke=st.get('stroke', False), stroke_hand=st.get('stroke_hand', '标准'),
                         paper_image=st.get('paper_image'), frac_style=st.get('frac_style', '竖式'),
-                        stroke_variant=st.get('stroke_variant', 1.0))
+                        stroke_variant=st.get('stroke_variant', 1.0), math_strength=st.get('math_strength', 1.0))
     for index, (kind, text) in enumerate(lines):
         writer.add(kind, text, source_span=source_spans[index] if source_spans is not None else None)
     return writer
@@ -438,13 +475,20 @@ class App:
         self.render_events = queue.SimpleQueue()
         self.last_output = None
         self.batch_paths = ()
-        self.history = []
+        data_dir = Path(os.environ.get('LOCALAPPDATA') or Path.home())
+        self.history_file = data_dir / 'HandwriteNotes' / 'history.json'
+        self.preview_count = 0
+        try:
+            records = json.loads(self.history_file.read_text(encoding='utf-8'))
+            self.history = [Path(item) for item in records if isinstance(item, str)] if isinstance(records, list) else []
+        except (ValueError, OSError):
+            self.history = []
         self.issues = []
         self.editor_update = None
         self.preview_folder = tempfile.TemporaryDirectory(prefix='handwrite-preview-')
         self.font_paths = {label.split('（')[0]: Path(_font_dir(), file) for label, file in FONTS}
 
-        root.title('手写笔记生成器')
+        root.title('手迹工坊  2.4.0')
         root.geometry(f'{min(1320, root.winfo_screenwidth() - 48)}x{min(830, root.winfo_screenheight() - 105)}')
         root.minsize(990, 620)
         root.configure(bg=C_BG)
@@ -457,46 +501,54 @@ class App:
             root.iconbitmap(default=icon)
             root.iconbitmap(icon)
 
-        top = tk.Frame(root, bg='#e8f1ff', padx=22, pady=10)
+        top = tk.Frame(root, bg=C_CARD, padx=20, pady=11)
         top.pack(fill='x')
-        tk.Label(top, image=self.brand_image, bg='#e8f1ff').pack(side='left')
-        tk.Label(top, text='手写笔记生成器', font=(FONT, 20, 'bold'),
-                 fg=C_TEXT, bg='#e8f1ff').pack(side='left', padx=8)
-        main = tk.Frame(root, bg=C_BG)
-        main.pack(fill='both', expand=True)
-        rail = tk.Frame(main, bg='#eaf2ff', width=150, padx=10, pady=14)
-        rail.pack(side='left', fill='y')
-        rail.pack_propagate(False)
-        workspace = tk.Frame(main, bg=C_BG, padx=14, pady=10)
+        self.mark = self.brand_image.subsample(max(1, round(self.brand_image.width()/32)))
+        tk.Label(top, image=self.mark, bg=C_CARD).pack(side='left')
+        tk.Label(top, text='手迹工坊', font=(FONT, 15, 'bold'), fg=C_TEXT, bg=C_CARD).pack(side='left', padx=9)
+        tk.Label(top, text='HANDWRITE NOTES', font=('Segoe UI', 9), fg=C_SUB, bg=C_CARD).pack(side='left')
+        workspace = tk.Frame(root, bg=C_BG, padx=18, pady=15)
         workspace.pack(fill='both', expand=True)
+        output = tk.Frame(workspace,bg=C_CARD,padx=16,pady=10)
+        output.pack(side='bottom', fill='x', pady=(13,0))
+        panel = tk.Frame(workspace,bg=C_BG,width=458)
+        panel.pack(side='right', fill='y', padx=(15,0))
+        panel.pack_propagate(False)
+        settings = ttk.Notebook(panel)
+        settings.pack(fill='both',expand=True)
+        self.settings = settings
+        self.preview_page = tk.Frame(settings, bg=C_CARD)
+        settings.add(self.preview_page, text='出图')
+        tk.Label(self.preview_page, text='输入正文后点击「更新出图」',
+                 bg=C_CARD, fg=C_SUB, font=(FONT, 10)).place(relx=.5, rely=.45, anchor='center')
+        def section(title):
+            page=tk.Frame(settings,bg=C_CARD)
+            settings.add(page,text=title)
+            canvas=tk.Canvas(page,bg=C_CARD,highlightthickness=0)
+            scroll=ttk.Scrollbar(page,command=canvas.yview)
+            canvas.pack(side='left',fill='both',expand=True)
+            body=tk.Frame(canvas,bg=C_CARD,padx=6,pady=6)
+            item=canvas.create_window(0,0,window=body,anchor='nw')
+            def resize(event):
+                canvas.itemconfigure(item,width=canvas.winfo_width())
+                canvas.configure(scrollregion=canvas.bbox('all'))
+                if body.winfo_reqheight()>canvas.winfo_height():
+                    scroll.pack(side='right',fill='y')
+                else:
+                    scroll.pack_forget()
+                    canvas.yview_moveto(0)
+            canvas.configure(yscrollcommand=scroll.set)
+            canvas.bind('<Configure>',resize)
+            body.bind('<Configure>',resize)
+            def wheel(event):
+                if str(event.widget).startswith(str(page)) and scroll.winfo_ismapped() and not isinstance(event.widget,ttk.Combobox):
+                    canvas.yview_scroll(-int(event.delta/120),'units')
+            root.bind('<MouseWheel>',wheel,add='+')
+            return body
         self.nb = ttk.Notebook(workspace)
-        output = self._card(workspace, '输出设置')
-        output.pack(side='bottom', fill='x', pady=(8, 0))
-        # 右侧选项面板：内容比窗口高时可以滚
-        options_holder = tk.Frame(workspace, bg=C_BG, width=356)
-        options_holder.pack(side='right', fill='y', padx=(12, 0))
-        options_holder.pack_propagate(False)
-
-        opt_canvas = tk.Canvas(options_holder, bg=C_BG, highlightthickness=0, width=336)
-        opt_bar = ttk.Scrollbar(options_holder, orient='vertical', command=opt_canvas.yview)
-        opt_canvas.configure(yscrollcommand=opt_bar.set)
-        opt_bar.pack(side='right', fill='y')
-        opt_canvas.pack(side='left', fill='both', expand=True)
-
-        options = tk.Frame(opt_canvas, bg=C_BG)
-        opt_window = opt_canvas.create_window((0, 0), window=options, anchor='nw')
-        options.bind('<Configure>', lambda e: opt_canvas.configure(scrollregion=opt_canvas.bbox('all')))
-        opt_canvas.bind('<Configure>', lambda e: opt_canvas.itemconfigure(opt_window, width=e.width))
-
-        def _opt_wheel(event):
-            opt_canvas.yview_scroll(int(-event.delta / 120), 'units')
-
-        opt_canvas.bind('<Enter>', lambda e: opt_canvas.bind_all('<MouseWheel>', _opt_wheel))
-        opt_canvas.bind('<Leave>', lambda e: opt_canvas.unbind_all('<MouseWheel>'))
-
         self.nb.pack(side='left', fill='both', expand=True)
         direct, spec, batch = (tk.Frame(self.nb, bg=C_CARD, padx=12, pady=9) for _ in range(3))
-        for tab, title in ((direct, '直接写字'), (spec, 'spec 文件'), (batch, '批量生成')):
+        for tab, title in ((direct, '正文编辑'), (spec, '导入 spec'), (batch, '批量生成')):
             self.nb.add(tab, text=title)
 
         self.status = tk.StringVar(value='输入正文或填入示例，即可预览。')
@@ -504,7 +556,7 @@ class App:
         self.spec = tk.StringVar()
         self.seed = tk.StringVar(value='21')
         self.jitter = tk.BooleanVar(value=True)
-        self.vary = tk.BooleanVar(value=True)     # 每次生成换一种写法
+        self.vary = tk.BooleanVar(value=False)
         self.stroke = tk.BooleanVar(value=False)   # 汉字走笔画引擎（每个字一笔一笔写）
         self.paper_image_path = None                # 导入的纸张照片
         self.in_batch = False
@@ -517,31 +569,19 @@ class App:
         self.paginate = tk.BooleanVar(value=True)
         self.resolution = tk.StringVar(value='高 · 1650 px')
 
-        for i, (caption, action) in enumerate([
-            ('快速生成', lambda: self.nb.select(0)), ('字体管理', self.choose_font),
-            ('样式模板', self.choose_style), ('纸张背景', lambda: self.paper_combo.focus_set()),
-            ('批量生成', lambda: self.nb.select(2)), ('生成记录', self.show_history),
-            ('设置', lambda: self.seed_entry.focus_set()),
-        ]):
-            button = ttk.Button(rail, text=caption, command=action,
-                                style='RailOn.TButton' if not i else 'Rail.TButton')
-            button.pack(fill='x', pady=3)
-        tk.Label(rail, text='HANDWRITE NOTES', font=('Segoe UI', 8, 'bold'),
-                 fg=C_SUB, bg='#eaf2ff').pack(side='bottom', pady=8)
-
         self._label(direct, '每行一段。# 开头是标题，空行分段，$…$ 插入公式。').pack(anchor='w')
         bar = tk.Frame(direct, bg=C_CARD)
         bar.pack(fill='x', pady=7)
-        ttk.Button(bar, text='＋ 填入示例', command=self.fill_demo).pack(side='left')
+        ttk.Button(bar, text='填入示例', command=self.fill_demo).pack(side='left')
         ttk.Button(bar, text='清空', command=self.clear_text).pack(side='left', padx=6)
         self.issue_btn = ttk.Button(bar, text='检查异常字符', command=self.show_issues)
         self.issue_btn.pack(side='right')
         editor = tk.Frame(direct, bg=C_LINE, padx=1, pady=1)
         editor.pack(fill='both', expand=True)
-        self.gutter = tk.Canvas(editor, width=52, bg='#f0f5fd', highlightthickness=0)
+        self.gutter = tk.Canvas(editor, width=43, bg='#f7f9f8', highlightthickness=0)
         self.gutter.pack(side='left', fill='y')
         self.textbox = tk.Text(editor, font=(FONT, 12), wrap='word', undo=True,
-                               bd=0, highlightthickness=0, bg='#fbfdff', fg=C_TEXT,
+                               bd=0, highlightthickness=0, bg='#ffffff', fg=C_TEXT,
                                insertbackground=C_PRIMARY, padx=10, pady=9, width=32, height=8,
                                spacing1=3, spacing3=3)
         scrollbar = ttk.Scrollbar(editor, command=self.textbox.yview)
@@ -566,21 +606,21 @@ class App:
         ttk.Button(batch, text='选择多个 TXT…', command=self.pick_batch).pack(anchor='w', pady=5)
         self._label(batch, variable=self.batch_status).pack(anchor='w')
 
-        writing = self._card(options, '手写样式')
+        writing = self._card(section('字体'), '手写样式')
         writing.pack(fill='x', pady=(0, 7))
         self.font_var = tk.StringVar(value=next(iter(self.font_paths)))
         font_row = tk.Frame(writing, bg=C_CARD)
         font_row.pack(fill='x')
         self.font_combo = ttk.Combobox(font_row, values=tuple(self.font_paths), textvariable=self.font_var,
-                                      state='readonly', width=16)
+                                      state='readonly', width=11)
         self.font_combo.pack(side='left', fill='x', expand=True)
         ttk.Button(font_row, text='导入字体', command=self.choose_font).pack(side='right', padx=(6, 0))
         tiles = tk.Frame(writing, bg=C_CARD)
         tiles.pack(fill='x', pady=(7, 0))
         self.font_samples = []
         for i, (name, path) in enumerate(self.font_paths.items()):
-            sample = Image.new('RGBA', (66, 25))
-            ImageDraw.Draw(sample).text((3, 0), '笔记', font=ImageFont.truetype(str(path), 19), fill=C_TEXT)
+            sample = Image.new('RGBA', (76, 49))
+            ImageDraw.Draw(sample).text((4, 5), '笔记', font=ImageFont.truetype(str(path), 33), fill=C_TEXT)
             photo = ImageTk.PhotoImage(sample, master=root)
             self.font_samples.append(photo)
             tile = ttk.Radiobutton(tiles, text=name, image=photo, compound='top',
@@ -588,7 +628,7 @@ class App:
             tile.grid(row=i//3, column=i%3, sticky='ew', padx=2, pady=2)
             tiles.columnconfigure(i%3, weight=1)
 
-        effect = self._card(options, '书写效果')
+        effect = self._card(section('笔迹'), '书写效果')
         effect.pack(fill='x', pady=(0, 7))
         effect_fields = tk.Frame(effect, bg=C_CARD)
         effect_fields.pack(fill='x')
@@ -596,23 +636,30 @@ class App:
         self.line_var, _ = self._choice(effect_fields, '行距', [x[0] for x in SPACING], '标准', 1, 0)
         self.space_var, _ = self._choice(effect_fields, '字距', [x[0] for x in SPACING], '标准', 2, 0)
         self._label(effect_fields, '种子').grid(row=2, column=2, padx=(8, 3))
-        ttk.Checkbutton(effect_fields, text='每次换写法', variable=self.vary).grid(
-            row=4, column=0, columnspan=2, sticky='w')
+        ttk.Button(effect_fields, text='更换笔迹种子', command=self.new_seed).grid(
+            row=4, column=0, columnspan=2, sticky='ew')
         self.seed_entry = ttk.Entry(effect_fields, textvariable=self.seed, width=8)
         self.seed_entry.grid(row=2, column=3, sticky='ew')
         self.weight_var, _ = self._choice(effect_fields, '粗细', ('细', '适中', '粗'), '适中', 3, 0)
         self.frac_var, _ = self._choice(effect_fields, '分式', ('竖式', '横式'), '竖式', 6, 0)
-        self.variant_var, _ = self._choice(effect_fields, '同字变化', ('关闭', '标准', '明显', '很强'), '明显', 7, 0)
-        ttk.Checkbutton(effect_fields, text='字形微抖', variable=self.jitter).grid(
+        self.variant_var, self.variant_combo = self._choice(effect_fields, '同字变化', ('关闭', '标准', '明显', '很强'), '明显', 7, 0)
+        ttk.Checkbutton(effect_fields, text='正文微抖', variable=self.jitter).grid(
             row=3, column=2, columnspan=2, sticky='w', padx=(5, 0))
-        ttk.Checkbutton(effect_fields, text='笔画手写', variable=self.stroke).grid(
+        ttk.Checkbutton(effect_fields, text='笔画模式', variable=self.stroke).grid(
             row=4, column=2, columnspan=2, sticky='w', padx=(5, 0))
         self.hand_var = tk.StringVar(value='标准')
         self.hand_combo = ttk.Combobox(effect_fields, textvariable=self.hand_var, width=6, state='readonly',
                                        values=[h[0] for h in HANDS])
-        self.hand_combo.grid(row=5, column=2, columnspan=2, sticky='w', padx=(5, 0))
+        self._label(effect_fields, '笔型').grid(row=5,column=0,sticky='w')
+        self.hand_combo.grid(row=5, column=1, sticky='ew')
+        self.math_var, self.math_combo = self._choice(effect_fields,'公式笔迹',('工整','自然','明显'),'自然',8,0)
+        def sync_modes(*_):
+            for combo in (self.hand_combo, self.variant_combo):
+                combo.configure(state='readonly' if self.stroke.get() else 'disabled')
+        self.stroke.trace_add('write', sync_modes)
+        sync_modes()
 
-        paper = self._card(options, '纸张与背景')
+        paper = self._card(section('纸张'), '纸张与背景')
         paper.pack(fill='x')
         self.pattern = tk.StringVar(value='横线纸')
         patterns = tk.Frame(paper, bg=C_CARD)
@@ -635,10 +682,6 @@ class App:
                   wraplength=320, justify='left').pack(side='left')
         self.ink_var, _ = self._choice(colors, '墨色', [x[0] for x in INKS], INKS[0][0], 1, 0)
 
-        row = tk.Frame(output, bg=C_CARD)
-        row.pack(fill='x')
-        self._label(row, '保存路径').pack(side='left', padx=(0, 7))
-        self._path_row(row, self.out, self.pick_out).pack(side='left', fill='x', expand=True)
         actions = tk.Frame(output, bg=C_CARD)
         actions.pack(fill='x', pady=(6, 0))
         ttk.Combobox(actions, width=6, state='readonly', values=('PNG', 'JPG'),
@@ -646,37 +689,46 @@ class App:
         ttk.Combobox(actions, width=15, state='readonly', values=('高 · 1650 px', '中 · 1350 px', '超高 · 2000 px'),
                      textvariable=self.resolution).pack(side='left')
         ttk.Checkbutton(actions, text='长文自动分页', variable=self.paginate).pack(side='left', padx=7)
-        self.go_btn = ttk.Button(actions, text='生成手写笔记', command=self.go, style='Primary.TButton')
+        tk.Label(actions,textvariable=self.status,fg=C_SUB,bg=C_CARD,font=(FONT,9),anchor='e').pack(side='right',fill='x',expand=True)
+        self.go_btn = ttk.Button(top, text='更新出图', command=lambda: self.go(preview=True), style='Primary.TButton')
         self.go_btn.pack(side='right')
-        self.preview_btn = ttk.Button(actions, text='预览效果', command=lambda: self.go(preview=True))
-        self.preview_btn.pack(side='right', padx=8)
-        self._label(output, variable=self.status).pack(anchor='w', pady=(4, 0))
+        self.preview_btn = ttk.Button(top, text='导出全部', command=self.export_batch)
+        ttk.Button(top,text='生成记录',command=self.show_history).pack(side='right')
+        ttk.Button(top,text='样式模板',command=self.choose_style).pack(side='right',padx=10)
         self.nb.bind('<<NotebookTabChanged>>', self._tab_changed)
         self.kind.trace_add('write', self._sync_extension)
-        self.root.bind('<Control-Return>', lambda _e: self.go())
+        self.root.bind('<Control-Return>', lambda _e: self.go(preview=True))
         self._schedule_editor()
 
     def _init_style(self):
         style = ttk.Style(self.root)
         style.theme_use('clam')
         style.configure('.', font=(FONT, 10), foreground=C_TEXT)
-        style.configure('TNotebook', background=C_BG, borderwidth=0)
-        style.configure('TNotebook.Tab', background='#e5edf9', padding=(16, 8), font=(FONT, 10, 'bold'))
-        style.map('TNotebook.Tab', background=[('selected', C_CARD)], foreground=[('selected', C_PRIMARY_D)])
-        style.configure('TButton', padding=(9, 5), background='#f3f7ff', bordercolor=C_LINE)
-        style.configure('Primary.TButton', background=C_PRIMARY, foreground='white', padding=(18, 7))
-        style.map('Primary.TButton', background=[('disabled','#a0b7d7'),('active',C_PRIMARY_D)])
-        style.configure('Rail.TButton', background='#eaf2ff', anchor='w', padding=(9, 8), borderwidth=0)
-        style.configure('RailOn.TButton', background='#d7e8ff', foreground=C_PRIMARY_D,
-                        anchor='w', padding=(9, 8), borderwidth=0)
-        style.configure('Tile.TRadiobutton', background='#f2f6fd', padding=(4, 4))
-        style.map('Tile.TRadiobutton', background=[('selected','#d5e8ff'),('active','#e7f0ff')])
+        soft='#eef2f1'
+        style.configure('TNotebook', background=C_BG, borderwidth=0,lightcolor=C_CARD,darkcolor=C_CARD,bordercolor=C_CARD)
+        style.configure('TNotebook.Tab',background=C_BG,padding=(18,10),borderwidth=0,foreground=C_SUB)
+        style.layout('TNotebook.Tab',[('Notebook.padding',{'sticky':'nswe','children':[('Notebook.label',{'sticky':''})]})])
+        style.configure('TNotebook.Tab',expand=(0,0,0,0))
+        style.map('TNotebook.Tab',padding=[('selected',(18,10))],expand=[('selected',(0,0,0,0))])
+        style.map('TNotebook.Tab',background=[('selected',C_CARD)],foreground=[('selected',C_PRIMARY_D)])
+        style.configure('TButton',padding=(12,7),background=soft,relief='flat',borderwidth=0)
+        style.map('TButton',background=[('active','#dce9e6')])
+        style.configure('Primary.TButton',background=C_PRIMARY,foreground='white',padding=(20,8))
+        style.map('Primary.TButton',background=[('disabled','#91ada8'),('active',C_PRIMARY_D)])
+        style.configure('TCheckbutton',background=C_CARD)
+        style.configure('Tile.TRadiobutton',background=soft,padding=(5,8))
+        style.layout('Tile.TRadiobutton',[('Radiobutton.padding',{'sticky':'nswe','children':[('Radiobutton.label',{'sticky':''})]})])
+        style.map('Tile.TRadiobutton',background=[('selected','#cee6df'),('active','#e0ece8')],foreground=[('selected',C_PRIMARY_D)])
+        for kind in ('TEntry','TCombobox'):
+            style.configure(kind,padding=5,bordercolor=C_LINE,lightcolor=C_CARD,darkcolor=C_CARD,arrowcolor=C_SUB)
+        style.map('TCombobox',fieldbackground=[('readonly',soft)])
+        style.configure('Vertical.TScrollbar',background=C_LINE,troughcolor=C_CARD,borderwidth=0,arrowsize=10)
 
     def _label(self, parent, text='', variable=None):
         return tk.Label(parent, text=text, textvariable=variable, font=(FONT, 9), fg=C_SUB, bg=C_CARD)
 
     def _card(self, parent, title):
-        card = tk.Frame(parent, bg=C_CARD, padx=12, pady=8, highlightthickness=1,
+        card = tk.Frame(parent, bg=C_CARD, padx=12, pady=8, highlightthickness=0,
                         highlightbackground=C_LINE)
         tk.Label(card, text=title, bg=C_CARD, fg=C_TEXT,
                  font=(FONT, 11, 'bold')).pack(anchor='w', pady=(0, 5))
@@ -691,7 +743,7 @@ class App:
     def _choice(self, parent, caption, values, default, row, col):
         var = tk.StringVar(value=default)
         self._label(parent, caption).grid(row=row, column=col, sticky='w', padx=(0, 5), pady=2)
-        combo = ttk.Combobox(parent, textvariable=var, state='readonly', values=values, width=16)
+        combo = ttk.Combobox(parent, textvariable=var, state='readonly', values=values, width=11)
         combo.grid(row=row, column=col+1, sticky='ew', pady=2)
         parent.columnconfigure(col+1, weight=1)
         return var, combo
@@ -780,7 +832,11 @@ class App:
 
     def _tab_changed(self, _event):
         batch = self.nb.index('current') == 2
-        self.preview_btn.configure(state='disabled' if batch or self.go_btn.instate(['disabled']) else 'normal')
+        self.preview_btn.configure(state='disabled' if self.go_btn.instate(['disabled']) else 'normal')
+        if batch:
+            self.preview_btn.pack(side='right', padx=10, before=self.go_btn)
+        else:
+            self.preview_btn.pack_forget()
         if batch != self.in_batch:
             if batch:
                 self.single_output = self.out.get()
@@ -818,34 +874,82 @@ class App:
         dialog = tk.Toplevel(self.root)
         dialog.title('样式模板')
         dialog.transient(self.root)
-        def use(pattern, color, ink):
+        dialog.configure(bg=C_CARD)
+        dialog.grab_set()
+        tiles = tk.Frame(dialog, bg=C_CARD, padx=14, pady=14)
+        tiles.pack(fill='both', expand=True)
+        presets = [
+            ('课堂横线', '横线纸', PAPERS[0], INKS[0], '标准'),
+            ('理科方格', '方格纸', PAPERS[1], INKS[1], '标准'),
+            ('暖纸速记', '空白纸', PAPERS[2], INKS[0], '紧凑'),
+        ]
+
+        def use(name, pattern, paper, ink, spacing):
+            self._clear_paper_image()
             self.pattern.set(pattern)
-            self.paper_var.set(color)
-            self.ink_var.set(ink)
+            self.paper_var.set(paper[0])
+            self.ink_var.set(ink[0])
+            self.line_var.set(spacing if spacing in [item[0] for item in SPACING] else '标准')
             dialog.destroy()
-        for name, pattern, color, ink in [
-            ('课堂横线', '横线纸', PAPERS[0][0], INKS[0][0]),
-            ('理科方格', '方格纸', PAPERS[1][0], INKS[1][0]),
-            ('暖纸速记', '空白纸', PAPERS[2][0], INKS[2][0]),
-        ]:
-            ttk.Button(dialog, text=name, command=lambda p=pattern, c=color, i=ink: use(p,c,i)).pack(
-                fill='x', padx=12, pady=4)
+            self.status.set(f'已应用「{name}」')
+            if self.nb.index('current') == 0 and self.textbox.get('1.0', 'end-1c').strip():
+                self.go(preview=True)
+
+        for index, (name, pattern, paper, ink, spacing) in enumerate(presets):
+            tile = tk.Frame(tiles, bg=C_CARD)
+            tile.grid(row=0, column=index, padx=5)
+            canvas = tk.Canvas(tile, width=146, height=94, bg='#%02x%02x%02x' % paper[1],
+                               highlightthickness=1, highlightbackground=C_LINE)
+            canvas.pack()
+            if pattern != '空白纸':
+                for y in range(14, 95, 14):
+                    canvas.create_line(0, y, 146, y, fill='#cdd4d1')
+            if pattern == '方格纸':
+                for x in range(14, 147, 14):
+                    canvas.create_line(x, 0, x, 94, fill='#cdd4d1')
+            canvas.create_text(73, 43, text='手写笔记', font=(FONT, 15, 'italic'), fill='#%02x%02x%02x' % ink[1])
+            ttk.Button(tile, text=name, command=lambda preset=presets[index]: use(*preset)).pack(
+                fill='x', pady=(6, 0))
+            canvas.bind('<Button-1>', lambda _event, preset=presets[index]: use(*preset))
+
+    def save_history(self, outputs):
+        recent = [path.resolve() for path, _ in outputs]
+        self.history = list(dict.fromkeys(self.history + recent))
+        self.history = [path for path in self.history if path not in recent] + list(dict.fromkeys(recent))
+        self.history = self.history[-200:]
+        self.history_file.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self.history_file.parent) as stage:
+            pending = Path(stage, 'history.json')
+            pending.write_text(json.dumps(list(map(str, self.history)), ensure_ascii=False), encoding='utf-8')
+            pending.replace(self.history_file)
 
     def show_history(self):
-        if not self.history:
-            self.status.set('本次启动还没有生成记录。')
-            return
         dialog = tk.Toplevel(self.root)
-        dialog.title('本次生成记录')
-        box = tk.Listbox(dialog, width=64, height=min(12, len(self.history)))
-        box.pack(fill='both', expand=True, padx=10, pady=10)
+        dialog.title('生成记录')
+        dialog.transient(self.root)
         paths = list(reversed(self.history))
+        if not paths:
+            ttk.Label(dialog, text='暂无生成记录。导出图片后会自动记录保存位置。', padding=20).pack()
+            return
+        dialog.geometry('760x340')
+        box = tk.Listbox(dialog, width=64, height=min(12, len(paths)))
+        box.pack(fill='both', expand=True, padx=10, pady=10)
         for path in paths:
             box.insert('end', str(path))
-        def open_item(_event):
-            if box.curselection():
-                self.show_preview(paths[box.curselection()[0]])
+
+        def open_item(_event=None):
+            selected = box.curselection()
+            if selected:
+                path = paths[selected[0]]
+                if path.is_file():
+                    self.show_preview(path)
+                else:
+                    messagebox.showinfo('文件已移动或删除', str(path), parent=dialog)
+
+        ttk.Button(dialog, text='打开所选图片', command=open_item).pack(pady=(0,10))
+        box.selection_set(0)
         box.bind('<Double-1>', open_item)
+        box.bind('<Return>', open_item)
 
     def fill_demo(self):
         self.textbox.delete('1.0', 'end')
@@ -897,19 +1001,29 @@ class App:
             return
         self.spec.set(str(source))
         self.out.set(str(Path.home() / ('示例输出.' + self.kind.get().lower())))
-        self.status.set('已填入示例，点「生成图片」试试')
+        self.status.set('已填入示例，点「预览效果」试试')
 
-    def show_preview(self, path=None):
+    def show_preview(self, path=None, *, allow_save=False):
         path = path or self.last_output
         if path is None:
             return
         paths = list(path) if isinstance(path, (list, tuple)) else [path]
-        dialog = tk.Toplevel(self.root)
-        dialog.title('笔记预览')
-        dialog.geometry(f'{min(1120, self.root.winfo_screenwidth() - 68)}x'
-                        f'{min(820, self.root.winfo_screenheight() - 140)}')
+        if allow_save:
+            dialog = self.preview_page
+            for widget in dialog.winfo_children():
+                widget.destroy()
+            self.settings.select(dialog)
+        else:
+            dialog = tk.Toplevel(self.root)
+            dialog.title('笔记预览')
+            dialog.geometry(f'{min(1120, self.root.winfo_screenwidth() - 68)}x'
+                            f'{min(820, self.root.winfo_screenheight() - 140)}')
+            dialog.transient(self.root)
+            dialog.lift()
         toolbar = ttk.Frame(dialog, padding=7)
         toolbar.pack(fill='x')
+        tools = ttk.Frame(dialog, padding=(7, 0, 7, 7))
+        tools.pack(side='bottom', fill='x')
         page_label = ttk.Label(toolbar)
         page_label.pack(side='left', padx=(0, 8))
         frame = ttk.Frame(dialog)
@@ -937,7 +1051,7 @@ class App:
                 canvas.delete('page')
                 canvas.create_image(0, 0, image=canvas.photo, anchor='nw', tags='page')
                 canvas.configure(scrollregion=(0, 0, width, height))
-                page_label.configure(text=f'{page + 1} / {len(paths)} 页 · {width} × {height}')
+                page_label.configure(text=f'{page + 1} / {len(paths)} 页')
                 previous.configure(state='normal' if page else 'disabled')
                 following.configure(state='normal' if page + 1 < len(paths) else 'disabled')
                 if reset:
@@ -951,6 +1065,22 @@ class App:
             page = max(0, min(page + delta, len(paths) - 1))
             redraw(True)
 
+        def close():
+            if pending is not None:
+                canvas.after_cancel(pending)
+            dialog.destroy()
+
+        if not allow_save:
+            dialog.protocol('WM_DELETE_WINDOW', close)
+
+        def cancel_resize(_event):
+            nonlocal pending
+            if pending is not None:
+                canvas.after_cancel(pending)
+                pending = None
+
+        canvas.bind('<Destroy>', cancel_resize)
+
         def resize(_event):
             nonlocal pending
             if pending is not None:
@@ -962,10 +1092,52 @@ class App:
         following = ttk.Button(toolbar, text='下一页', command=lambda: move(1))
         following.pack(side='left', padx=5)
         for label, fit in [('适应宽度', True), ('100% 原尺寸', False)]:
-            ttk.Radiobutton(toolbar, text=label, variable=fitted, value=fit,
+            ttk.Radiobutton(tools, text=label, variable=fitted, value=fit,
                             command=lambda: redraw(True)).pack(side='right', padx=4)
+        if allow_save:
+            ttk.Button(tools, text='保存图片' if len(paths) == 1 else '保存全部页面',
+                       style='Primary.TButton', command=lambda: self.save_preview(paths, dialog)).pack(side='right', padx=8)
         canvas.bind('<Configure>', resize)
-        dialog.bind('<MouseWheel>', lambda event: canvas.yview_scroll(-int(event.delta / 120), 'units'))
+        canvas.bind('<MouseWheel>', lambda event: canvas.yview_scroll(-int(event.delta / 120), 'units'))
+
+    def save_preview(self, paths, dialog):
+        if len(paths) == 1:
+            suffix = paths[0].suffix
+            name = filedialog.asksaveasfilename(parent=dialog, title='保存图片',
+                    initialfile='手写笔记' + suffix, defaultextension=suffix,
+                    filetypes=[(suffix[1:].upper(), '*' + suffix)])
+            if not name:
+                return
+            targets = [Path(name).with_suffix(suffix)]
+        else:
+            name = filedialog.askdirectory(parent=dialog, title='选择分页图片保存位置')
+            if not name:
+                return
+            folder = Path(name, '手写笔记')
+            number = 2
+            while folder.exists():
+                folder = Path(name, f'手写笔记 {number}')
+                number += 1
+            targets = [folder / f'第 {i} 页{path.suffix}' for i, path in enumerate(paths, 1)]
+        try:
+            targets[0].parent.mkdir(parents=True, exist_ok=True)
+            for source, target in zip(paths, targets):
+                with tempfile.TemporaryDirectory(dir=target.parent) as stage:
+                    pending = Path(stage, target.name)
+                    shutil.copyfile(source, pending)
+                    pending.replace(target)
+            self.save_history([(target, None) for target in targets])
+        except OSError as exc:
+            messagebox.showerror('保存未完成', str(exc), parent=dialog)
+            return
+        self.status.set(f'已保存 {len(targets)} 张图片')
+        messagebox.showinfo('已保存', str(targets[0] if len(targets) == 1 else targets[0].parent), parent=dialog)
+
+    def export_batch(self):
+        if self.batch_paths and self.pick_out():
+            self.go()
+        elif not self.batch_paths:
+            messagebox.showinfo('批量导出', '请先选择 TXT 文件。', parent=self.root)
 
     def pick_out(self):
         current = Path(self.out.get().strip() or Path.home()).expanduser()
@@ -983,6 +1155,7 @@ class App:
                                                 filetypes=[(self.kind.get() + ' 图片', '*' + ext)])
         if path:
             self.out.set(path)
+        return bool(path)
 
     def _pick_paper_image(self):
         from tkinter import filedialog
@@ -1011,6 +1184,7 @@ class App:
             'jitter': self.jitter.get(),
             'stroke': self.stroke.get(),
             'stroke_hand': self.hand_var.get(),
+            'math_strength': {'工整':0.,'自然':1.,'明显':1.55}[self.math_var.get()],
             'frac_style': self.frac_var.get(),
             'stroke_variant': {'关闭': 0.0, '标准': 1.0, '明显': 1.6, '很强': 2.2}[self.variant_var.get()],
             'paper_image': self.paper_image_path,
@@ -1019,11 +1193,12 @@ class App:
             'char_gap': size[3] * find(SPACING, self.space_var.get())[2],
         }
 
-    def go(self, preview=False):
-        if self.vary.get() and not getattr(self, '_vary_lock', False):
-            import random as _rnd
-            self.seed.set(str(_rnd.randint(1, 999999)))
+    def new_seed(self):
+        import secrets
+        self.seed.set(str(secrets.randbelow(999999)+1))
+        self.status.set('已更换笔迹。预览和导出将使用同一个种子。')
 
+    def go(self, preview=False):
         if self.go_btn.instate(['disabled']):
             return
         mode = self.nb.index('current')
@@ -1035,7 +1210,8 @@ class App:
             if not 0 <= seed < 2**32:
                 raise ValueError('种子必须在 0 至 4294967295 之间。')
             if preview:
-                destination = Path(self.preview_folder.name, '预览' + ext)
+                self.preview_count += 1
+                destination = Path(self.preview_folder.name, str(self.preview_count), '预览' + ext)
             else:
                 output = self.out.get().strip()
                 destination = Path(output or (Path.home() if mode == 2 else Path.home() / ('手写笔记' + ext))).expanduser()
@@ -1054,7 +1230,7 @@ class App:
                     line, col, _ = issues[0]
                     if not messagebox.askyesno('检测到异常字符',
                             f'共 {len(issues)} 处，首处位于第 {line} 行、第 {col} 列。\n'
-                            '已在正文标红。是否跳过异常字符继续生成？', default='no'):
+                            '已在正文标红。是否跳过异常字符继续？', default='no'):
                         self.show_issues()
                         return
                 source_snapshot = raw
@@ -1076,7 +1252,10 @@ class App:
             else:
                 if not self.batch_paths:
                     raise ValueError('请先选择 TXT 文件。')
-                jobs = [(destination / (Path(p).stem + ext), None, Path(p)) for p in self.batch_paths]
+                if preview:
+                    jobs = [(destination, None, Path(self.batch_paths[0]))]
+                else:
+                    jobs = [(destination / (Path(p).stem + ext), None, Path(p)) for p in self.batch_paths]
                 names = [str(path.resolve()).casefold() for path, _, _ in jobs]
                 if len(names) != len(set(names)) or any(path.exists() for path, _, _ in jobs):
                     raise ValueError('批量输出有同名或已有文件，请改用空目录，并确认输入文件名不重复。')
@@ -1090,9 +1269,9 @@ class App:
             messagebox.showerror('检查输入', str(exc))
             return
 
-        self.go_btn.configure(state='disabled', text='正在生成…')
+        self.go_btn.configure(state='disabled', text='正在预览…' if preview else '正在生成…')
         self.preview_btn.configure(state='disabled')
-        self.status.set('正在准备渲染…')
+        self.status.set('正在准备预览…' if preview else '正在准备渲染…')
 
         def work():
             outputs = []
@@ -1100,7 +1279,7 @@ class App:
             failed_span = None
             for index, (target, lines, source) in enumerate(jobs, 1):
                 try:
-                    self.render_events.put(('progress', f'正在渲染 {index}/{len(jobs)}'))
+                    self.render_events.put(('progress', f'正在渲染{"预览" if preview else "图片"} {index}/{len(jobs)}'))
                     if isinstance(source, Path):
                         raw = source.read_text(encoding='utf-8-sig').strip()
                         lines = parse_text(raw)
@@ -1133,19 +1312,24 @@ class App:
             if event == 'progress':
                 self.status.set(data)
                 continue
-            self.go_btn.configure(state='normal', text='生成手写笔记')
-            self.preview_btn.configure(state='disabled' if self.nb.index('current') == 2 else 'normal')
+            self.go_btn.configure(state='normal', text='更新出图')
+            self.preview_btn.configure(state='normal')
             outputs, errors, preview, failed_span, snapshot = data
             if outputs:
                 path, (width, height) = outputs[-1]
                 if preview:
-                    self.show_preview([item[0] for item in outputs])
-                    self.status.set(f'预览 · 共 {len(outputs)} 页')
+                    self.show_preview([item[0] for item in outputs], allow_save=True)
+                    self.status.set(f'{"批量首个文件" if self.nb.index("current") == 2 else "预览"} · 共 {len(outputs)} 页')
                 else:
                     self.last_output = path
-                    self.history.extend(item[0] for item in outputs)
+                    try:
+                        self.save_history(outputs)
+                        history_note = ''
+                    except OSError:
+                        history_note = ' · 记录写入失败'
                     location = path.parent if len(outputs) > 1 else path
-                    self.status.set(f'已保存 {len(outputs)} 张 · {location}')
+                    self.status.set(f'已保存 {len(outputs)} 张 · {location}{history_note}')
+                    self.show_preview([item[0] for item in outputs])
             if errors:
                 self.status.set(f'已保存 {len(outputs)} 张，{len(errors)} 项失败。')
                 if failed_span and self.textbox.get('1.0', 'end-1c') == snapshot:
@@ -1180,4 +1364,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
 

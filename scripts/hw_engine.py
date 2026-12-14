@@ -298,10 +298,21 @@ def _strip_box_cmds(t: str) -> str:
     return t
 
 
+def normalize_overline(text):
+    """Canonicalize pasted one-letter means; preserve wide accents."""
+    import re
+    text = re.sub(r'([A-Za-z])[\u0304\u0305]',r'\\bar{\1}',text)
+    text = re.sub(r'[＼﹨\\]+(?:overline|bar)(?=[ \t{A-Z]|$)',lambda m: '\\'+m[0].lstrip('＼﹨\\'),text)
+    text = re.sub(r'(?<![a-zA-Z\\])overline(?=[ \t]*\{|[ \t]+[A-Za-z]\b|[A-Z]\b)',lambda _: r'\overline',text)
+    text = re.sub(r'\\(?:overline|bar)[ \t]*(?:\{[ \t]*([a-zA-Z])[ \t]*\}|([A-Za-z])(?![a-zA-Z]))',
+                  lambda m: r'\bar{'+(m[1] or m[2])+'}',text)
+    return text
+
+
 def _sanitize_tex(tex: str) -> str:
     """把用户手写的 TeX 变成 matplotlib 认的写法。"""
     import re
-    t = tex.strip()
+    t = normalize_overline(tex.strip())
     if t.startswith("$") and t.endswith("$"):
         t = t[1:-1]
     t = _strip_box_cmds(t)
@@ -369,7 +380,7 @@ def _match_math_size(size: float, font_path: str = None) -> float:
     if key in _MATH_SIZE_CACHE:
         return _MATH_SIZE_CACHE[key]
     # 目标：公式里的 E/X 高度 ≈ 汉字字符高度的 85%（手写笔记里变量和汉字差不多大）
-    want = 0.85 * _text_glyph_h('国', size, font_path)
+    want = 0.79 * _text_glyph_h('国', size, font_path)
     probe = size
     got = 0.0
     try:
@@ -521,6 +532,28 @@ def erase_frame_lines(a, thr=0.55):
     return out
 
 
+def _pen_math(a, rng, strength, size):
+    """Vary ink width and local slant while keeping the typeset anchors."""
+    import cv2
+    import numpy as np
+    if strength <= 0:
+        return a
+    g = np.random.default_rng(int(rng.random()*2**32))
+    h,w = a.shape
+    yy,xx = np.indices((h,w), dtype=np.float32)
+    def field(step):
+        return cv2.resize(g.uniform(-1,1,(max(2,h//step+1),max(2,w//step+1))).astype('f'),(w,h),interpolation=cv2.INTER_CUBIC)
+    scale = min(1.5, size/42)*strength
+    # Protect thin radical roofs and fraction bars from disappearing.
+    ink = cv2.dilate(a,cv2.getStructuringElement(cv2.MORPH_CROSS,(3,3)))
+    pressure = np.clip((.10+.09*field(13))*scale,0,.74)
+    a = a+(ink-a)*pressure
+    dx = (.82*field(23)+.18*field(7))*scale
+    dy = (.68*field(32)+.17*field(9))*scale
+    taper = np.clip(np.minimum.reduce([xx,yy,w-1-xx,h-1-yy])/4,0,1)
+    return np.clip(cv2.remap(a,xx+dx*taper,yy+dy*taper,cv2.INTER_CUBIC),0,1)
+
+
 def formula_alpha(tex, size, rng, warp=0.55):
     """LaTeX -> alpha。
 
@@ -529,23 +562,24 @@ def formula_alpha(tex, size, rng, warp=0.55):
     笔画模式下再压细、略缩，让公式的线宽和手写正文一致。
     """
     import numpy as np
+    tex = normalize_overline(tex)
     if FRAC_STYLE == "横式":
         try:
             tex = _frac_to_inline(tex)
         except Exception:
             pass
-    if STROKE_MODE:
+    if STROKE_MODE and not any(c in tex for c in "\\^_"):
         try:
             import numpy as _np
             _g = _np.random.default_rng(int(rng.random() * 2_000_000_000))
-            _sz = size * (1.38 if ('\\frac' in tex) else 1.02)   # 分式内部按 0.78 缩，外面要放大补回来
+            _sz = size * 0.94
             a_stroke = stroke_tex_alpha(tex, _sz, _g, STROKE_HAND, STROKE_PEN)
             if a_stroke is not None:
-                return erase_frame_lines(_np.clip(a_stroke, 0.0, 1.0))
+                return _np.clip(a_stroke, 0.0, 1.0)
         except Exception:
             pass
     # 整行公式（含分式/求和）要按显示字号放大，行内才用 1.06
-    boost = 1.45 if ("\\frac" in tex or "\\sum" in tex or "\\sqrt" in tex or "\\int" in tex) else (1.06 if STROKE_MODE else 1.05)
+    boost = 1.02 if ("\\frac" in tex or "\\sum" in tex or "\\sqrt" in tex or "\\int" in tex) else (1.06 if STROKE_MODE else 1.05)
     size = _match_math_size(size * boost)
     a = _mathtext_alpha(tex, size)
     if a is None:
@@ -554,19 +588,45 @@ def formula_alpha(tex, size, rng, warp=0.55):
         return hw_formula.render_formula(tex, size, rng, warp=warp)
     # 竖式分式层数一多，整块会撑得比正文大很多 —— 按高度封顶
     import cv2
-    cap = size * (2.15 if STROKE_MODE else 2.45)
+    cap = size * 3.8
     if a.shape[0] > cap:
         scale = cap / float(a.shape[0])
         a = cv2.resize(a, (max(2, int(a.shape[1] * scale)), max(2, int(cap))),
                        interpolation=cv2.INTER_AREA)
-    a = erase_frame_lines(a)
-    if not STROKE_MODE:
-        return _warp_alpha(a, rng, amp=1.8)
-    a = _warp_alpha(a, rng, amp=2.4)
-    out = np.clip(np.clip(a, 0.0, 1.0) ** 1.75, 0.0, 1.0)
-    h, w = out.shape
-    return cv2.resize(out, (max(2, int(w * 0.94)), max(2, int(h * 0.94))),
-                      interpolation=cv2.INTER_AREA)
+    # MathText produces tight glyph bounds, so accents are not frame edges.
+    if r"\bar{" in tex or r"\overline" in tex:
+        a = np.pad(a,((2,2),(1,1)))
+    if warp and (r"\Phi" in tex or "Φ" in tex):
+        # Replace only matching full-size glyphs. Leave scripts and adjacent ink intact.
+        ref = _mathtext_alpha(r"$\Phi$",size)
+        if ref is not None and all(x>=y for x,y in zip(a.shape,ref.shape)):
+            h,w = ref.shape
+            score = 1-cv2.matchTemplate(a,ref,cv2.TM_SQDIFF_NORMED)
+            for _ in range(tex.count(r"\Phi")+tex.count("Φ")):
+                if score.max() < .91:
+                    break
+                y,x = np.unravel_index(score.argmax(),score.shape)
+                score[max(0,y-h):y+h,max(0,x-w):x+w] = -1
+                tile = a[y:y+h,x:x+w]
+                tile[ref>.01] = 0
+                layer = np.zeros((h*3,w*3),np.uint8)
+                pen = max(3,round(h*.26))
+                cv2.ellipse(layer,(int(w*1.48),int(h*1.5)),(int(w*1.22),int(h*.84)),
+                            rng.uniform(-14,-7),0,365,255,pen,cv2.LINE_AA)
+                cv2.line(layer,(int(w*1.8),pen//2),(int(w*1.18),3*h-1-pen//2),255,pen,cv2.LINE_AA)
+                np.maximum(tile,cv2.resize(layer,(w,h),interpolation=cv2.INTER_AREA)/255.,out=tile)
+    if warp and tex.strip("$ ").startswith(r"\sqrt"):
+        # Bridge small vertical gaps where the radical meets its roof.
+        mask = cv2.morphologyEx(a,cv2.MORPH_OPEN,np.ones((1,max(9,int(size*.42))),np.uint8))
+        mask[4:,:] = 0
+        closed = cv2.morphologyEx(a,cv2.MORPH_CLOSE,np.ones((5,1),np.uint8),borderType=cv2.BORDER_REPLICATE)
+        a = np.where(cv2.dilate(mask,np.ones((9,3),np.uint8))>.4,closed,a)
+    if warp:
+        # Reduce the heavy stems in the math font without thinning short accents.
+        core = cv2.erode(a,cv2.getStructuringElement(cv2.MORPH_CROSS,(3,3)))
+        thick = cv2.dilate(core,np.ones((3,3),np.uint8))
+        a = a-(a-core)*thick*.42
+    return _pen_math(a, rng, warp/0.55, size)
 
 
 # ----------------------------- 逐字符渲染 -----------------------------
@@ -729,7 +789,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
     return cx
 
 
-def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=1.18, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True):
+def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=1.18, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True, math_strength=1.0):
     """行内混排：$...$ 走公式排版，其余逐字符手写。"""
     parts = text.split('$')
     cx = float(x)
@@ -738,20 +798,14 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=1.18, font_pat
             continue
         if i % 2 == 1:
             # 行内公式：笔画模式先用笔画排版（和正文同一支笔），失败再用同族字体
-            a = None
-            if STROKE_MODE:
-                try:
-                    a = stroke_math_alpha(part, size * 1.02, rng, STROKE_HAND, STROKE_PEN)
-                except Exception:
-                    a = None
-            if a is None:
-                try:
-                    a = font_math_alpha(part, size * 1.0, rng, font_path=font_path, jitter=jitter)
-                except Exception:
-                    a = None
-            if a is None:
-                a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng, warp=0.55 if jitter else 0)
-            paste(page, a, int(cx), int(y + size * 0.30 - a.shape[0] * 0.55), color, weight)
+            a = formula_alpha("$"+part+"$", round(size*.94), rng, warp=.55*math_strength)
+            # Anchor the body of accented letters at the same baseline as X.
+            shift = 0
+            if r'\bar{' in part and not any(k in part for k in (r'\frac',r'\sqrt','_','^')):
+                plain = _mathtext_alpha('$'+part.replace(r'\bar','')+'$',_match_math_size(round(size*.94)*1.05))
+                if plain is not None:
+                    shift = max(0,a.shape[0]-plain.shape[0])*.48
+            paste(page, a, int(cx), int(y+size*.34-a.shape[0]*.50-shift), color, weight)
             cx += a.shape[1] + size * 0.14
         else:
             cx = draw_line(page, int(cx), y, part, size, rng, color, font_path=font_path, char_gap=char_gap,
@@ -1291,13 +1345,14 @@ def stroke_math_alpha(tex: str, size: float, rng, hand, pen):
 def _wrap_mixed(text: str, limit: int):
     """混排行折行：文字可以逐字断，公式整体不拆。"""
     parts = text.split('$')
+    import re
     units = []          # (宽度, 片段)
     for i, part in enumerate(parts):
         if not part:
             continue
         if i % 2 == 1:
             # 公式：整体一个单位，宽度按字符数估（mathtext 约 0.45 个汉字宽）
-            units.append((max(1.0, len(part) * 0.45), '$' + part + '$'))
+            units.append((max(1.0, len(re.sub(r"\\[a-zA-Z]+|[{}]", "", part)) * 0.60 + part.count("\\")*.6), '$' + part + '$'))
         else:
             for ch in part:
                 units.append((1.0, ch))
@@ -1385,7 +1440,7 @@ class Handwriter:
                  wrap_chars=26, cjk_font=None, ink=None, paper=None,
                  font_scale=1.0, line_gap=1.0, char_gap=1.0, paper_pattern="空白纸", weight=0, jitter=True,
                  stroke=False, stroke_hand=None, paper_image=None, frac_style="竖式",
-                 stroke_variant=1.0):
+                 stroke_variant=1.0, math_strength=1.0):
         self.page_w = page_w
         self.ml, self.mr = margin_l, margin_r
         self.maxw = page_w - margin_l - margin_r
@@ -1399,6 +1454,7 @@ class Handwriter:
         global FRAC_STYLE
         FRAC_STYLE = frac_style or "竖式"
         self.paper_rules = None      # (首线 y, 线距)，导入纸张时自动检测
+        self.math_strength = math_strength
         self.weight = weight
         self.jitter = jitter
         global STROKE_MODE, STROKE_HAND, STROKE_PEN
@@ -1535,12 +1591,12 @@ class Handwriter:
                 else:
                     _at_source(span, draw_mixed, page, x, base, text, rng, self.fs['m'], color=self.ink,
                                font_path=self.cjk_font, char_gap=self.char_gap,
-                          weight=self.weight, jitter=self.jitter)
+                          weight=self.weight, jitter=self.jitter, math_strength=self.math_strength)
                 last_bottom = base + self.fs[kind] * 0.20
                 y = last_bottom + int(50 * g) + rng.uniform(-0.8, 0.8)
                 continue
             # 整行公式
-            a = _at_source(span, formula_alpha, text, self.fs['f'], rng, warp=0.55 if self.jitter else 0)
+            a = _at_source(span, formula_alpha, text, self.fs['f'], rng, warp=0.55*self.math_strength)
             if a.shape[1] > self.maxw:
                 s = max(0.72, self.maxw / a.shape[1])
                 a = cv2.resize(a, (self.maxw, max(2, int(a.shape[0] * s))),
