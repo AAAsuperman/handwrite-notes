@@ -38,6 +38,11 @@ def _font_dir():
 
 
 # (显示名, 字体文件名)
+try:
+    from hw_stroke import HANDS
+except Exception:  # 没装笔画引擎时退化为只有标准
+    HANDS = [('标准',)]
+
 FONTS = [
     ('新叶念体（默认·行书）', 'XinYeNianTi.ttf'),
     ('青叶手写体（清秀）', 'QingYeHand.ttf'),
@@ -482,6 +487,10 @@ class App:
             row=3, column=2, columnspan=2, sticky='w', padx=(5, 0))
         ttk.Checkbutton(effect_fields, text='笔画手写', variable=self.stroke).grid(
             row=4, column=2, columnspan=2, sticky='w', padx=(5, 0))
+        self.hand_var = tk.StringVar(value='标准')
+        self.hand_combo = ttk.Combobox(effect_fields, textvariable=self.hand_var, width=6, state='readonly',
+                                       values=[h[0] for h in HANDS])
+        self.hand_combo.grid(row=5, column=2, columnspan=2, sticky='w', padx=(5, 0))
 
         paper = self._card(options, '纸张与背景')
         paper.pack(fill='x')
@@ -855,6 +864,7 @@ class App:
             'weight': {'细': -1, '适中': 0, '粗': 1}[self.weight_var.get()],
             'jitter': self.jitter.get(),
             'stroke': self.stroke.get(),
+            'stroke_hand': self.hand_var.get(),
             'font_scale': size[1],
             'line_gap': size[2] * find(SPACING, self.line_var.get())[1],
             'char_gap': size[3] * find(SPACING, self.space_var.get())[2],
@@ -1017,3 +1027,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

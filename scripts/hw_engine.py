@@ -453,18 +453,12 @@ class Handwriter:
         self.paper_pattern = paper_pattern
         self.weight = weight
         self.jitter = jitter
-        global STROKE_MODE, STROKE_HAND
+        global STROKE_MODE, STROKE_HAND, STROKE_PEN
         STROKE_MODE = bool(stroke)
         if stroke:
             import hw_stroke as _hs
-            hand = _hs.Hand()
-            if stroke_hand == "工整":
-                hand.size, hand.rot, hand.slant, hand.adv_jit = 0.015, 0.02, 0.04, 0.04
-                hand.warp, hand.stroke_rot = 0.015, 0.03
-            elif stroke_hand == "潦草":
-                hand.size, hand.rot, hand.slant, hand.adv_jit = 0.05, 0.05, 0.09, 0.11
-                hand.warp, hand.stroke_rot = 0.045, 0.07
-            STROKE_HAND = hand
+            STROKE_HAND, _pen_w = _hs.hand_preset(stroke_hand or "标准")
+            STROKE_PEN = _hs.Pen(width=_pen_w)
         self.fs = {k: max(8, int(round(v * font_scale))) for k, v in self.FS.items()}
         self.line_gap = line_gap
         self.char_gap = char_gap

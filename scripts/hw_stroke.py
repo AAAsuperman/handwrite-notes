@@ -93,6 +93,31 @@ class Hand:
     warp: float = 0.028          # 字内低频形变
 
 
+HANDS = {
+    # 名字: (Hand 参数, 笔宽 em, 字宽比例)  —— 三种一起变，风格才拉得开
+    "工整":   (dict(size=0.008, rot=0.008, slant=0.015, slant_jit=0.008, base=0.008, dx=0.006,
+                   stroke_move=0.004, stroke_rot=0.015, stroke_scale=0.020, wobble=0.002,
+                   adv_jit=0.020, warp=0.010), 0.038, 1.00),
+    "标准":   (dict(), 0.045, 1.00),
+    "行书":   (dict(size=0.030, rot=0.030, slant=0.150, slant_jit=0.035, base=0.028, dx=0.018,
+                   stroke_move=0.014, stroke_rot=0.050, stroke_scale=0.050, adv_jit=0.060,
+                   warp=0.026), 0.042, 0.98),
+    "松散":   (dict(size=0.045, rot=0.045, slant=0.070, base=0.040, dx=0.025,
+                   stroke_move=0.018, adv_jit=0.140, warp=0.034), 0.050, 1.00),
+    "潦草":   (dict(size=0.065, rot=0.080, slant=0.110, slant_jit=0.045, base=0.055, dx=0.028,
+                   stroke_move=0.024, stroke_rot=0.085, stroke_scale=0.075, wobble=0.008,
+                   adv_jit=0.150, warp=0.055), 0.058, 1.00),
+    "瘦长":   (dict(size=0.018, rot=0.020, slant=0.060, adv_jit=0.045, squash=1.16, warp=0.020), 0.038, 1.16),
+    "扁圆":   (dict(size=0.018, rot=0.020, slant=0.045, adv_jit=0.045, squash=0.84, warp=0.022), 0.058, 0.84),
+}
+
+
+def hand_preset(name: str = "标准"):
+    """按名字取一种手，返回 (Hand, 笔宽 em)。未知名字回退到标准。"""
+    kw, pen_w, _ = HANDS.get(name) or HANDS["标准"]
+    return Hand(**kw), pen_w
+
+
 @dataclass
 class Pen:
     """笔的属性：笔宽、收锋。"""
