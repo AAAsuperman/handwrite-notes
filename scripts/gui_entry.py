@@ -488,7 +488,7 @@ class App:
         self.preview_folder = tempfile.TemporaryDirectory(prefix='handwrite-preview-')
         self.font_paths = {label.split('（')[0]: Path(_font_dir(), file) for label, file in FONTS}
 
-        root.title('手迹工坊  2.4.0')
+        root.title('手迹工坊  2.4.1')
         root.geometry(f'{min(1320, root.winfo_screenwidth() - 48)}x{min(830, root.winfo_screenheight() - 105)}')
         root.minsize(990, 620)
         root.configure(bg=C_BG)
@@ -514,6 +514,12 @@ class App:
         panel = tk.Frame(workspace,bg=C_BG,width=458)
         panel.pack(side='right', fill='y', padx=(15,0))
         panel.pack_propagate(False)
+        self.preview_zoom = tk.StringVar(root, value='适应宽度')
+        def fit_panel(event):
+            panel.configure(width=max(440, min(event.width - 475, round(event.width * .56))))
+        workspace.bind('<Configure>', fit_panel)
+        if sys.platform == 'win32':
+            root.state('zoomed')
         settings = ttk.Notebook(panel)
         settings.pack(fill='both',expand=True)
         self.settings = settings
@@ -1003,12 +1009,13 @@ class App:
         self.out.set(str(Path.home() / ('示例输出.' + self.kind.get().lower())))
         self.status.set('已填入示例，点「预览效果」试试')
 
-    def show_preview(self, path=None, *, allow_save=False):
+    def show_preview(self, path=None, *, allow_save=False, enlarged=False, start_page=0):
         path = path or self.last_output
         if path is None:
             return
         paths = list(path) if isinstance(path, (list, tuple)) else [path]
-        if allow_save:
+        embedded = allow_save and not enlarged
+        if embedded:
             dialog = self.preview_page
             for widget in dialog.winfo_children():
                 widget.destroy()
@@ -1020,6 +1027,8 @@ class App:
                             f'{min(820, self.root.winfo_screenheight() - 140)}')
             dialog.transient(self.root)
             dialog.lift()
+        if enlarged:
+            dialog.state('zoomed')
         toolbar = ttk.Frame(dialog, padding=7)
         toolbar.pack(fill='x')
         tools = ttk.Frame(dialog, padding=(7, 0, 7, 7))
@@ -1035,8 +1044,8 @@ class App:
         yscroll.pack(side='right', fill='y')
         xscroll.pack(side='bottom', fill='x')
         canvas.pack(side='left', fill='both', expand=True)
-        fitted = tk.BooleanVar(value=True)
-        page = 0
+        zoom = self.preview_zoom if embedded else tk.StringVar(dialog, value='适应宽度')
+        page = start_page
         pending = None
 
         def redraw(reset=False):
@@ -1044,7 +1053,10 @@ class App:
             pending = None
             try:
                 with Image.open(paths[page]) as source:
-                    width = min(source.width, max(1, canvas.winfo_width())) if fitted.get() else source.width
+                    if zoom.get() == '适应宽度':
+                        width = max(1, canvas.winfo_width())
+                    else:
+                        width = round(source.width * int(zoom.get()[:-1]) / 100)
                     height = max(1, round(source.height * width / source.width))
                     image = source.resize((width, height), Image.Resampling.LANCZOS)
                 canvas.photo = ImageTk.PhotoImage(image, master=dialog)
@@ -1070,8 +1082,9 @@ class App:
                 canvas.after_cancel(pending)
             dialog.destroy()
 
-        if not allow_save:
+        if not embedded:
             dialog.protocol('WM_DELETE_WINDOW', close)
+            dialog.bind('<Escape>', lambda _event: close())
 
         def cancel_resize(_event):
             nonlocal pending
@@ -1091,9 +1104,33 @@ class App:
         previous.pack(side='left')
         following = ttk.Button(toolbar, text='下一页', command=lambda: move(1))
         following.pack(side='left', padx=5)
-        for label, fit in [('适应宽度', True), ('100% 原尺寸', False)]:
-            ttk.Radiobutton(tools, text=label, variable=fitted, value=fit,
-                            command=lambda: redraw(True)).pack(side='right', padx=4)
+        if embedded:
+            def expand(_event=None):
+                self.show_preview(paths, allow_save=True, enlarged=True, start_page=page)
+            ttk.Button(toolbar, text='看大图', command=expand).pack(side='right')
+            canvas.configure(cursor='hand2')
+            canvas.bind('<Double-Button-1>', expand)
+        levels = ('适应宽度', '50%', '75%', '100%', '125%', '150%')
+        selector = ttk.Combobox(tools, values=levels, state='readonly', width=10, textvariable=zoom)
+        selector.pack(side='left', padx=4)
+        selector.bind('<<ComboboxSelected>>', lambda _event: redraw(True))
+        def wheel_zoom(event):
+            if not hasattr(canvas, 'photo'):
+                return 'break'
+            with Image.open(paths[page]) as source:
+                current = canvas.photo.width() * 100 / source.width
+            steps = [int(level[:-1]) for level in levels[1:]]
+            if event.delta > 0:
+                scale = next((step for step in steps if step > current + .1), None)
+            else:
+                scale = next((step for step in reversed(steps) if step < current - .1), None)
+            if scale:
+                zoom.set(f'{scale}%')
+            elif event.delta < 0:
+                zoom.set('适应宽度')
+            redraw()
+            return 'break'
+        canvas.bind('<Control-MouseWheel>', wheel_zoom)
         if allow_save:
             ttk.Button(tools, text='保存图片' if len(paths) == 1 else '保存全部页面',
                        style='Primary.TButton', command=lambda: self.save_preview(paths, dialog)).pack(side='right', padx=8)
