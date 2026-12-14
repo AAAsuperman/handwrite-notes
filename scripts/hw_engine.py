@@ -1114,7 +1114,8 @@ class Handwriter:
     def __init__(self, page_w=1650, margin_l=120, margin_r=100, seed=21,
                  wrap_chars=26, cjk_font=None, ink=None, paper=None,
                  font_scale=1.0, line_gap=1.0, char_gap=1.0, paper_pattern="空白纸", weight=0, jitter=True,
-                 stroke=False, stroke_hand=None, paper_image=None, frac_style="竖式"):
+                 stroke=False, stroke_hand=None, paper_image=None, frac_style="竖式",
+                 stroke_variant=1.0):
         self.page_w = page_w
         self.ml, self.mr = margin_l, margin_r
         self.maxw = page_w - margin_l - margin_r
@@ -1138,6 +1139,7 @@ class Handwriter:
             # 「粗细」直接调笔宽：细 0.85 / 适中 1.0 / 粗 1.25
             _w = {1: 1.28, 0: 1.0}.get(int(weight or 0), 0.86)
             STROKE_PEN = _hs.Pen(width=_pen_w * _w)
+            _hs.VARIANT = float(stroke_variant)
         self.fs = {k: max(8, int(round(v * font_scale))) for k, v in self.FS.items()}
         self.line_gap = line_gap
         self.char_gap = char_gap

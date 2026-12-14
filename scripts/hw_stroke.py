@@ -52,6 +52,9 @@ def is_hanzi(ch: str) -> bool:
 
 
 LATIN_FONT = "EMSTech"
+
+# 同字变化强度：0=关，1=预设值，>1 每次出现抖得更不一样
+VARIANT = 1.0
 LATIN_SCALE = 1.10     # 拉丁字符整体放大系数（和汉字视觉等高）
 
 
@@ -516,10 +519,34 @@ def stamp_stroke(canvas: np.ndarray, pts_px: Sequence[Sequence[float]],
                        max(2, int(round(r0 + (r1 - r0) * t))), 1.0, -1, lineType=cv2.LINE_AA)
 
 
+def _variant_hand(hand, rng):
+    """按 VARIANT 强度，给这次出现的字换一档抖动参数（只动 Hand 里有的字段）。"""
+    if VARIANT <= 0:
+        return hand
+    import dataclasses
+    k = rng.uniform(0.65, 1.40) * VARIANT
+    return dataclasses.replace(
+        hand,
+        size=hand.size * k,
+        rot=hand.rot * k,
+        slant=hand.slant * k,
+        base=hand.base * k,
+        dx=hand.dx * k,
+        stroke_move=hand.stroke_move * k,
+        stroke_rot=hand.stroke_rot * k,
+        stroke_scale=hand.stroke_scale * k,
+        wobble=hand.wobble * min(2.0, k),
+        adv_jit=hand.adv_jit * k,
+        warp=hand.warp * k,
+        scale=hand.scale * rng.uniform(0.96, 1.04),
+    )
+
+
 def render_char(ch: str, size_px: float, origin_xy: tuple[float, float],
                 rng: np.random.Generator, hand: Hand, pen: Pen,
                 ss: int = 3) -> tuple[np.ndarray, float] | None:
     """把一个字画到 alpha 图里。返回 (alpha, 步进像素)；取不到笔画数据返回 None。"""
+    hand = _variant_hand(hand, rng)
     em = None
     adv_em = None
     if is_hanzi(ch):
