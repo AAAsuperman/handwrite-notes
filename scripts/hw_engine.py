@@ -16,6 +16,7 @@
   8. 纸张：暖白 (253,252,248)、极轻纹理，不做旧、不加暗角。
 """
 import os, io, math, random, sys, hashlib, re
+from functools import lru_cache
 import numpy as np
 import cv2
 from PIL import Image, ImageDraw, ImageFont
@@ -174,8 +175,8 @@ def _natural_mark_alpha(a, rng):
     return np.clip(a - (a - inner) * pressure, 0, 1).astype(np.float32)
 
 
-def char_alpha(ch, size, rng, mild=False, path=FONT_CJK, jitter=True):
-    """字体轮廓 + 低频位移场（不模糊、不旋转）。"""
+def _raster_glyph(ch, size, path):
+    """Rasterize the original font, with no per-use effects."""
     font = _font(size, path)
     # Allocate from actual font bounds: imported fonts can have negative
     # bearings or unusually tall/wide glyphs. A fixed square can lose ink.
@@ -190,8 +191,21 @@ def char_alpha(ch, size, rng, mild=False, path=FONT_CJK, jitter=True):
         ys, xs = np.nonzero(m)
         a = a[max(0, ys.min() - 2):min(a.shape[0], ys.max() + 3),
               max(0, xs.min() - 2):min(a.shape[1], xs.max() + 3)]
+    a = a.copy()
+    a.setflags(write=False)
+    return a
+
+
+_cached_raster_glyph = lru_cache(maxsize=512)(_raster_glyph)
+
+
+def char_alpha(ch, size, rng, mild=False, path=FONT_CJK, jitter=True):
+    """Cache only the original outline, not a modified output glyph."""
+    pixel_size = max(1, int(round(size)))
+    raster = _cached_raster_glyph if pixel_size <= 256 else _raster_glyph
+    a = raster(ch, pixel_size, os.fspath(path))
     if not jitter:
-        return a
+        return a.copy()
     if min(a.shape) < 8:
         return _natural_mark_alpha(a, rng)
     if not mild and _is_han(ch):
