@@ -78,24 +78,23 @@ _DRAW_VARIATION = ContextVar('_DRAW_VARIATION', default=None)
 def _vary_atom_mask(a, rng):
     """Vary separated ink spans without changing layout or baseline.
 
-    Connected/touching glyphs remain together. Narrow marks are left intact.
+    Connected/touching glyphs remain together. Narrow marks vary in pressure.
     No stroke extraction, rotation, or changes to the mathematical tokens.
     """
-    if rng is None or min(a.shape) < 8:
+    if rng is None:
         return a
     out = a.copy()
     occupied = np.any(a > 0.03, axis=0)
     edges = np.flatnonzero(np.diff(np.r_[False, occupied, False]))
     for left, right in zip(edges[::2], edges[1::2]):
-        if right - left < 8:
-            continue
         tile = a[:, left:right]
         rows = np.flatnonzero(np.any(tile > 0.03, axis=1))
-        if len(rows) < 8:
+        if not len(rows):
             continue
         top, bottom = int(rows[0]), int(rows[-1]) + 1
-        out[top:bottom, left:right] = he._natural_han_alpha(
-            tile[top:bottom], rng)
+        glyph = tile[top:bottom]
+        vary = he._natural_mark_alpha if min(glyph.shape) < 8 else he._natural_han_alpha
+        out[top:bottom, left:right] = vary(glyph, rng)
     return out
 
 

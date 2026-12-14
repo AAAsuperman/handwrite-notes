@@ -11,13 +11,13 @@ from hw_engine import char_alpha, _natural_han_alpha, FONT_CJK
 
 class NaturalGlyphTests(unittest.TestCase):
     def test_same_seed_reproducible(self):
-        for ch in "解概率函数":
+        for ch in "解概率函数一二三":
             a = char_alpha(ch, 54, random.Random(21))
             b = char_alpha(ch, 54, random.Random(21))
             np.testing.assert_array_equal(a, b)
 
     def test_repeated_glyphs_vary_without_canvas_growth(self):
-        for ch in "解概率函数":
+        for ch in "解概率函数二三":
             with self.subTest(ch=ch):
                 base = char_alpha(ch, 54, random.Random(21), jitter=False)
                 rng = random.Random(21)

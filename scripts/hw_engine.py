@@ -128,6 +128,25 @@ def _natural_han_alpha(a, rng):
     return np.clip(out * rng.uniform(0.96, 1.0), 0, 1)
 
 
+def _natural_mark_alpha(a, rng):
+    """Vary pen pressure on narrow marks without moving their anchors.
+
+    A dot, minus or subscript must keep its meaning and baseline. Smooth
+    pressure changes are safer here than bending or rotating the whole mark.
+    The source mask is never modified (formula boxes may cache it).
+    """
+    if not np.any(a > 0.03):
+        return a.copy()
+    h, w = a.shape
+    axis = w if w >= h else h
+    pressure = np.interp(np.linspace(0, 1, axis), [0, 0.5, 1],
+                         [rng.uniform(0.015, 0.10) for _ in range(3)])
+    pressure = pressure[None, :] if w >= h else pressure[:, None]
+    inner = cv2.erode(a, np.ones((3, 3), np.uint8),
+                      borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    return np.clip(a - (a - inner) * pressure, 0, 1).astype(np.float32)
+
+
 def char_alpha(ch, size, rng, mild=False, path=FONT_CJK, jitter=True):
     """字体轮廓 + 低频位移场（不模糊、不旋转）。"""
     font = _font(size, path)
@@ -143,7 +162,9 @@ def char_alpha(ch, size, rng, mild=False, path=FONT_CJK, jitter=True):
               max(0, xs.min() - 2):min(a.shape[1], xs.max() + 3)]
     if not jitter:
         return a
-    if not mild and _is_han(ch) and ch not in MID_CJK:
+    if min(a.shape) < 8:
+        return _natural_mark_alpha(a, rng)
+    if not mild and _is_han(ch):
         return _natural_han_alpha(a, rng)
     h, w = a.shape
     # 幅度要小：抖过头会显假、看着不舒服
