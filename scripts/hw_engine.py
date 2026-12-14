@@ -177,10 +177,13 @@ def _natural_mark_alpha(a, rng):
 def char_alpha(ch, size, rng, mild=False, path=FONT_CJK, jitter=True):
     """字体轮廓 + 低频位移场（不模糊、不旋转）。"""
     font = _font(size, path)
-    pad = int(size * 0.5)
-    box = int(size * 2.6)
-    tile = Image.new('L', (box, box), 0)
-    ImageDraw.Draw(tile).text((pad, pad), ch, font=font, fill=255)
+    # Allocate from actual font bounds: imported fonts can have negative
+    # bearings or unusually tall/wide glyphs. A fixed square can lose ink.
+    left, top, right, bottom = font.getbbox(ch)
+    pad = 3
+    tile = Image.new('L', (max(1, right - left) + 2 * pad,
+                           max(1, bottom - top) + 2 * pad), 0)
+    ImageDraw.Draw(tile).text((pad - left, pad - top), ch, font=font, fill=255)
     a = np.array(tile, np.float32) / 255.0
     m = a > 0.30
     if m.any():
@@ -238,9 +241,15 @@ def paste(page, a, px, py, color=INK, weight=0):
         a = (a + shifted) * 0.5
     px, py = int(round(px)), int(round(py))
     h, w = a.shape
-    if px < 0 or py < 0 or px + w > page.width or py + h > page.height:
+    # Clip only the region outside the page, never discard a partly visible
+    # glyph. Higher-level line checks report horizontal overflow to the user.
+    x0, y0 = max(0, px), max(0, py)
+    x1, y1 = min(page.width, px + w), min(page.height, py + h)
+    if x1 <= x0 or y1 <= y0:
         return
-    reg = np.array(page.crop((px, py, px + w, py + h))).astype(np.float32)
+    a = a[y0 - py:y1 - py, x0 - px:x1 - px]
+    px, py = x0, y0
+    reg = np.array(page.crop((x0, y0, x1, y1))).astype(np.float32)
     al = np.clip(a, 0, 1)[..., None]
     out = reg * (1 - al) + np.array(color, np.float32) * al
     page.paste(Image.fromarray(np.clip(out, 0, 255).astype(np.uint8)), (px, py))
@@ -376,7 +385,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
                            interpolation=cv2.INTER_AREA)
             rz, cz = _rows_cols(a)
             py = int(y + (size * 0.90 - rz.max()) if len(rz) else y + size * 0.6)
-            paste(page, a, int(cx + rng.uniform(-0.3, 0.3)), py, color, weight)
+            paste(page, a, int(cx + (rng.uniform(-0.3, 0.3) if jitter else 0)), py, color, weight)
             cx += a.shape[1] + size * 0.02
             continue
 
@@ -414,7 +423,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
             elif ch.isascii() or ch in CENTER or ch in LOW:
                 cx += ink + size * 0.025
             else:
-                cx += ink + size * 0.075 + rng.uniform(-0.35, 0.45)
+                cx += ink + size * 0.075 + (rng.uniform(-0.35, 0.45) if jitter else 0)
         else:
             cx += size * 0.6 * char_gap
         cx += size * spacing_motion
@@ -604,26 +613,30 @@ class Handwriter:
             y = max(y, last_bottom + int((16 if kind in ('t', 'm', 'h') else 28) * g))
             if kind == 'h':
                 y += int(26 * g)
-                draw_line(page, self.ml + rng.uniform(-2, 2), y,
+                end_x = draw_line(page, self.ml + (rng.uniform(-2, 2) if self.jitter else 0), y,
                           text, self.fs['h'], rng, color=self.ink,
                           font_path=self.cjk_font, char_gap=self.char_gap,
                           weight=self.weight, jitter=self.jitter)
+                if end_x > page.width:
+                    raise ValueError('标题超出画布：请减小字号或增大画布宽度。')
                 last_bottom = y + self.fs['h'] * 0.82 + 4
                 y = last_bottom + int(26 * g)
                 continue
             if kind in ('t', 'm'):
-                base = y + rng.uniform(-0.6, 0.6)
-                x = self.ml + rng.uniform(-1.5, 1.5)
+                base = y + (rng.uniform(-0.6, 0.6) if self.jitter else 0)
+                x = self.ml + (rng.uniform(-1.5, 1.5) if self.jitter else 0)
                 if kind == 't':
-                    draw_line(page, x, base, text, self.fs['t'], rng, color=self.ink,
+                    end_x = draw_line(page, x, base, text, self.fs['t'], rng, color=self.ink,
                               font_path=self.cjk_font, char_gap=self.char_gap,
                           weight=self.weight, jitter=self.jitter)
                 else:
-                    _at_source(span, draw_mixed, page, x, base, text, rng, self.fs['m'], color=self.ink,
+                    end_x = _at_source(span, draw_mixed, page, x, base, text, rng, self.fs['m'], color=self.ink,
                                font_path=self.cjk_font, char_gap=self.char_gap,
                           weight=self.weight, jitter=self.jitter)
+                if end_x > page.width:
+                    raise ValueError('正文或行内公式超出画布：请减少每行字数、将长公式独立成行或增大画布宽度。')
                 last_bottom = base + self.fs[kind] * 0.82
-                y = last_bottom + int(50 * g) + rng.uniform(-0.8, 0.8)
+                y = last_bottom + int(50 * g) + (rng.uniform(-0.8, 0.8) if self.jitter else 0)
                 continue
             # 整行公式
             a = _at_source(span, formula_alpha, text, self.fs['f'], rng, warp=0.55 if self.jitter else 0, font_path=self.cjk_font)
@@ -631,10 +644,10 @@ class Handwriter:
                 s = self.maxw / a.shape[1]
                 a = cv2.resize(a, (self.maxw, max(2, int(a.shape[0] * s))),
                                interpolation=cv2.INTER_AREA)
-            paste(page, a, self.ml + 6 + int(rng.uniform(-2, 2)),
-                  y + int(rng.uniform(-2, 2)), color=self.ink, weight=self.weight)
+            paste(page, a, self.ml + 6 + (int(rng.uniform(-2, 2)) if self.jitter else 0),
+                  y + (int(rng.uniform(-2, 2)) if self.jitter else 0), color=self.ink, weight=self.weight)
             last_bottom = y + a.shape[0]
-            y = last_bottom + int(26 * g) + rng.uniform(-0.8, 0.8)
+            y = last_bottom + int(26 * g) + (rng.uniform(-0.8, 0.8) if self.jitter else 0)
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         if os.path.splitext(out_path)[1].lower() == '.png':
             page.save(out_path, 'PNG')
