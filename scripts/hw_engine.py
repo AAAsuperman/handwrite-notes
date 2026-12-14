@@ -663,19 +663,19 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=1.18, font_pat
             continue
         if i % 2 == 1:
             a = None
-            try:
-                a = font_math_alpha(part, size * 0.94, rng, font_path=font_path, jitter=jitter)
-                if a is not None:
-                    import cv2 as _cv
-                    a = np.clip(np.asarray(a, dtype=np.float32), 0.0, 1.0) ** 1.55
-                    a = _cv.resize(a, (max(2, int(a.shape[1] * 0.97)), max(2, int(a.shape[0] * 0.97))),
-                                   interpolation=_cv.INTER_AREA)
-            except Exception:
-                a = None
+            # 行内公式用笔画引擎画（和汉字同一支笔同一笔压），画不了再用同族字体
+            if STROKE_MODE:
+                try:
+                    a = stroke_math_alpha(part, size * 1.02, rng, STROKE_HAND, STROKE_PEN)
+                except Exception:
+                    a = None
+            if a is None:
+                try:
+                    a = font_math_alpha(part, size * 0.96, rng, font_path=font_path, jitter=jitter)
+                except Exception:
+                    a = None
             if a is None:
                 a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng, warp=0.55 if jitter else 0)
-            # 行内公式单独看偏细，和汉字的笔画厚度差太多 —— 加粗一点再贴
-            a = np.clip(np.asarray(a, dtype=np.float32), 0.0, 1.0) ** 0.72
             paste(page, a, int(cx), int(y + size * 0.30 - a.shape[0] * 0.55), color, weight)
             cx += a.shape[1] + size * 0.14
         else:
@@ -807,10 +807,17 @@ def font_math_alpha(tex: str, size: float, rng, font_path: str = None, jitter: b
         widths.append(max(2.0, w))
         sizes.append(sz)
 
-    asc = max(size * 0.92 + size * 0.30, size)
-    desc = size * 0.30
+    # 用字体真实 metrics 开画布，否则字母下半截/下标会被裁掉
+    try:
+        _f = ImageFont.truetype(font_path or FONT_CJK, max(8, int(round(size))))
+        asc, desc = _f.getmetrics()
+    except Exception:
+        asc, desc = int(size * 1.0), int(size * 0.3)
+    pad = max(3, int(size * 0.10))
+    asc += pad + int(size * 0.34)     # 上标要留位置
+    desc += pad + int(size * 0.24)    # 下标要留位置
     H = int(asc + desc)
-    W = int(sum(widths)) + 6
+    W = int(sum(widths)) + 8
     canvas = np.zeros((H, W), np.float32)
     baseline = asc
 
@@ -823,7 +830,10 @@ def font_math_alpha(tex: str, size: float, rng, font_path: str = None, jitter: b
             return None
         if a is None or getattr(a, 'size', 0) == 0:
             return None
-        paste(canvas, a, int(x), int(baseline + dy - a.shape[0]))
+        # 这里 canvas 是 numpy 数组，不能用 PIL 的 paste
+        import hw_stroke as _S2
+        _S2.blit(canvas, np.asarray(a, dtype=np.float32), int(x),
+                 int(baseline + dy - a.shape[0]))
         x += w
 
     m = canvas > 0.04
