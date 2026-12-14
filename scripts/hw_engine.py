@@ -80,6 +80,25 @@ def make_paper(w, h, seed, paper=PAPER):
     return Image.fromarray(result)
 
 
+def make_image_paper(w, h, path, fit='铺满'):
+    """Scale a user image to the final page before drawing any ink."""
+    from PIL import ImageOps
+    if fit not in {'铺满', '完整显示'}:
+        raise ValueError('未知的背景适配方式')
+    with Image.open(path) as source:
+        source = ImageOps.exif_transpose(source)
+        if source.width * source.height > 80_000_000:
+            raise ValueError('背景图片过大，请使用不超过 8000 万像素的图片。')
+        source = source.convert('RGBA')
+        opaque = Image.new('RGBA', source.size, 'white')
+        opaque.alpha_composite(source)
+        source = opaque.convert('RGB')
+        if fit == '铺满':
+            return ImageOps.fit(source, (w, h), method=Image.Resampling.LANCZOS)
+        return ImageOps.pad(source, (w, h), color=(255, 255, 255),
+                            method=Image.Resampling.LANCZOS)
+
+
 def draw_paper_pattern(page, pattern, color):
     draw = ImageDraw.Draw(page)
     rule = tuple(round(value * 0.86 + tint * 0.14)
@@ -486,7 +505,8 @@ class Handwriter:
 
     def __init__(self, page_w=1650, margin_l=120, margin_r=100, seed=21,
                  wrap_chars=26, cjk_font=None, ink=None, paper=None,
-                 font_scale=1.0, line_gap=1.0, char_gap=1.0, paper_pattern="空白纸", weight=0, jitter=True):
+                 font_scale=1.0, line_gap=1.0, char_gap=1.0, paper_pattern="空白纸", weight=0, jitter=True,
+                 background_image=None, background_fit='铺满'):
         self.page_w = page_w
         self.ml, self.mr = margin_l, margin_r
         self.maxw = page_w - margin_l - margin_r
@@ -496,6 +516,8 @@ class Handwriter:
         self.ink = ink or INK
         self.paper = paper or PAPER
         self.paper_pattern = paper_pattern
+        self.background_image = background_image
+        self.background_fit = background_fit
         self.weight = weight
         self.jitter = jitter
         self.fs = {k: max(8, int(round(v * font_scale))) for k, v in self.FS.items()}
@@ -567,8 +589,9 @@ class Handwriter:
             raise ValueError('长图超过 JPG 的高度限制。请开启长文分页或选择 PNG。')
         if self.page_w * height > 80_000_000:
             raise ValueError('单张图片过大。请开启长文分页，或将特长公式拆成多个公式块。')
-        page = make_paper(self.page_w, height, seed=self.seed, paper=self.paper)
-        if self.paper_pattern != '空白纸':
+        page = (make_image_paper(self.page_w, height, self.background_image, self.background_fit)
+                if self.background_image else make_paper(self.page_w, height, seed=self.seed, paper=self.paper))
+        if not self.background_image and self.paper_pattern != '空白纸':
             draw_paper_pattern(page, self.paper_pattern, self.paper)
         y = 70
         last_bottom = 0

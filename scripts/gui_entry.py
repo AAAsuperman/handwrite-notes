@@ -233,7 +233,9 @@ def make_writer(lines, seed=21, width=1650, wrap=26, style=None, *, source_spans
                         cjk_font=st.get('font'), ink=st.get('ink'), paper=st.get('paper'),
                         font_scale=st.get('font_scale', 1.0), line_gap=st.get('line_gap', 1.0),
                         char_gap=st.get('char_gap', 1.0), paper_pattern=st.get('pattern', '空白纸'),
-                        weight=st.get('weight', 0), jitter=st.get('jitter', True))
+                         weight=st.get('weight', 0), jitter=st.get('jitter', True),
+                         background_image=st.get('background_image'),
+                         background_fit=st.get('background_fit', '铺满'))
     for index, (kind, text) in enumerate(lines):
         writer.add(kind, text, source_span=source_spans[index] if source_spans is not None else None)
     return writer
@@ -398,6 +400,8 @@ class App:
         self.kind = tk.StringVar(value='PNG')
         self.paginate = tk.BooleanVar(value=True)
         self.resolution = tk.StringVar(value='高 · 1650 px')
+        self.background_image = tk.StringVar()
+        self.background_fit = tk.StringVar(value='铺满')
 
         for i, (caption, action) in enumerate([
             ('快速生成', lambda: self.nb.select(0)), ('字体管理', self.choose_font),
@@ -497,6 +501,15 @@ class App:
         colors.pack(fill='x')
         self.paper_var, self.paper_combo = self._choice(colors, '纸色', [x[0] for x in PAPERS], PAPERS[0][0], 0, 0)
         self.ink_var, _ = self._choice(colors, '墨色', [x[0] for x in INKS], INKS[0][0], 1, 0)
+        ttk.Button(paper, text='导入背景图片…', command=self.choose_background).pack(
+            anchor='w', pady=(8, 3))
+        ttk.Label(paper, textvariable=self.background_image, wraplength=310).pack(
+            anchor='w', fill='x')
+        fits = tk.Frame(paper, bg=C_CARD)
+        fits.pack(fill='x')
+        for fit in ('铺满', '完整显示'):
+            ttk.Radiobutton(fits, text=fit, variable=self.background_fit, value=fit).pack(side='left')
+        ttk.Button(fits, text='清除图片', command=lambda: self.background_image.set('')).pack(side='right')
 
         row = tk.Frame(output, bg=C_CARD)
         row.pack(fill='x')
@@ -691,6 +704,18 @@ class App:
             ttk.Button(dialog, text=name, command=lambda p=pattern, c=color, i=ink: use(p,c,i)).pack(
                 fill='x', padx=12, pady=4)
 
+    def choose_background(self):
+        path = filedialog.askopenfilename(title='选择纸张背景图片', parent=self.root,
+                                          filetypes=[('图片', '*.png *.jpg *.jpeg *.webp *.bmp')])
+        if path:
+            try:
+                with Image.open(path) as image:
+                    image.verify()
+            except (OSError, ValueError) as exc:
+                messagebox.showerror('无法导入背景', str(exc), parent=self.root)
+                return
+            self.background_image.set(path)
+
     def show_history(self):
         if not self.history:
             self.status.set('本次启动还没有生成记录。')
@@ -852,6 +877,8 @@ class App:
             'font': str(self.font_paths[self.font_var.get()]),
             'ink': find(INKS, self.ink_var.get())[1],
             'paper': find(PAPERS, self.paper_var.get())[1],
+            'background_image': self.background_image.get().strip() or None,
+            'background_fit': self.background_fit.get(),
             'pattern': self.pattern.get(),
             'weight': {'细': -1, '适中': 0, '粗': 1}[self.weight_var.get()],
             'jitter': self.jitter.get(),
@@ -922,6 +949,8 @@ class App:
                     return
             width = int(self.resolution.get().split('·')[1].split()[0])
             style = self._style()
+            if style['background_image'] and not Path(style['background_image']).is_file():
+                raise ValueError('背景图片不存在，请重新导入或清除图片。')
             paginate = self.paginate.get()
         except (ValueError, OSError) as exc:
             messagebox.showerror('检查输入', str(exc))
