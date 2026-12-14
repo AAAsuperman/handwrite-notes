@@ -531,7 +531,7 @@ def _layout_units(text, mixed=False):
         if mixed and i % 2:
             units.append(chunk)
         else:
-            units.extend(re.findall(r'[0-9]+(?:[.][0-9]+)?[°′″]?|[A-Za-z_][A-Za-z_0-9]*|.', chunk, re.S))
+            units.extend(re.findall(r'[0-9][0-9.°′″]*|[A-Za-z_][A-Za-z_0-9]*|.', chunk, re.S))
     return units
 
 
@@ -608,12 +608,10 @@ class Handwriter:
             paste(row, a, 0, 0, weight=self.weight)
             return row, float(a.shape[1])
         fn = draw_mixed if kind == 'm' else draw_line
-        advance = _at_source(span, fn, row, 0, 0, text, self.fs[kind], rng,
+        args = (rng, self.fs[kind]) if kind == 'm' else (self.fs[kind], rng)
+        advance = _at_source(span, fn, row, 0, 0, text, *args,
                              font_path=self.cjk_font, char_gap=self.char_gap,
-                             weight=self.weight, jitter=self.jitter) if fn is draw_line else _at_source(
-                                 span, fn, row, 0, 0, text, rng, self.fs[kind],
-                                 font_path=self.cjk_font, char_gap=self.char_gap,
-                                 weight=self.weight, jitter=self.jitter)
+                             weight=self.weight, jitter=self.jitter)
         return row, advance
 
     def _fits(self, kind, text, span):
@@ -625,33 +623,37 @@ class Handwriter:
         return width <= self.maxw
 
     def _fit_rows(self, kind, text, span):
-        if self._fits(kind, text, span):
+        units = _layout_units(text, mixed=(kind == 'm'))
+        if not units:
             yield (kind, text, span)
             return
-        units = _layout_units(text, mixed=(kind == 'm'))
-        if len(units) <= 1:
-            if kind == 'm' and text.startswith('$') and text.endswith('$'):
-                yield ('f', text, span)
-                return
-            raise ValueError('文字单元超出画布：请减小字号或增大画布宽度。')
-        # Find a fitting prefix without cutting a formula or number in half.
-        lo, hi, best = 1, len(units)-1, 0
-        while lo <= hi:
-            mid = (lo+hi)//2
-            if self._fits(kind, ''.join(units[:mid]), span):
-                best, lo = mid, mid+1
+        offset = 0
+        # Limit each trial to a plausible row length. This prevents a pasted
+        # 10,000-character paragraph from allocating a single huge ink row.
+        trial_limit = max(8, int(self.maxw / max(1, self.fs[kind])) * 4)
+        while offset < len(units):
+            stop = min(len(units), offset+trial_limit)
+            whole = ''.join(units[offset:stop])
+            if self._fits(kind, whole, span):
+                best = stop
             else:
-                hi = mid-1
-        if best == 0:
-            best = 1
-        if best == 1 and not self._fits(kind, units[0], span):
-            if kind == 'm' and units[0].startswith('$') and units[0].endswith('$'):
-                yield ('f', units[0], span)
-            else:
-                raise ValueError('文字单元超出画布：请减小字号或增大画布宽度。')
-        else:
-            yield (kind, ''.join(units[:best]), span)
-        yield from self._fit_rows(kind, ''.join(units[best:]), span)
+                lo, hi, best = offset+1, stop-1, offset
+                while lo <= hi:
+                    mid = (lo+hi)//2
+                    if self._fits(kind, ''.join(units[offset:mid]), span):
+                        best, lo = mid, mid+1
+                    else:
+                        hi = mid-1
+            if best == offset:
+                token = units[offset]
+                if kind == 'm' and token.startswith('$') and token.endswith('$'):
+                    yield ('f', token, span)
+                else:
+                    raise ValueError('文字单元超出画布：请减小字号或增大画布宽度。')
+                offset += 1
+                continue
+            yield (kind, ''.join(units[offset:best]), span)
+            offset = best
 
     def _plan(self):
         plan = []
