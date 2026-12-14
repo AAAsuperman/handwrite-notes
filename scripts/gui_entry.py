@@ -411,6 +411,7 @@ class App:
         self.spec = tk.StringVar()
         self.seed = tk.StringVar(value='21')
         self.jitter = tk.BooleanVar(value=True)
+        self.vary = tk.BooleanVar(value=True)     # 每次生成换一种写法
         self.stroke = tk.BooleanVar(value=False)   # 汉字走笔画引擎（每个字一笔一笔写）
         self.paper_image_path = None                # 导入的纸张照片
         self.in_batch = False
@@ -502,6 +503,8 @@ class App:
         self.line_var, _ = self._choice(effect_fields, '行距', [x[0] for x in SPACING], '标准', 1, 0)
         self.space_var, _ = self._choice(effect_fields, '字距', [x[0] for x in SPACING], '标准', 2, 0)
         self._label(effect_fields, '种子').grid(row=2, column=2, padx=(8, 3))
+        ttk.Checkbutton(effect_fields, text='每次换写法', variable=self.vary).grid(
+            row=5, column=4, sticky='w', padx=(4, 0))
         self.seed_entry = ttk.Entry(effect_fields, textvariable=self.seed, width=8)
         self.seed_entry.grid(row=2, column=3, sticky='ew')
         self.weight_var, _ = self._choice(effect_fields, '粗细', ('细', '适中', '粗'), '适中', 3, 0)
@@ -914,6 +917,10 @@ class App:
         }
 
     def go(self, preview=False):
+        if self.vary.get() and not getattr(self, '_vary_lock', False):
+            import random as _rnd
+            self.seed.set(str(_rnd.randint(1, 999999)))
+
         if self.go_btn.instate(['disabled']):
             return
         mode = self.nb.index('current')

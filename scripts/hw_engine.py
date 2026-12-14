@@ -281,21 +281,23 @@ def _mathtext_alpha(tex, size):
 def formula_alpha(tex, size, rng, warp=0.55):
     """LaTeX -> alpha。
 
-    笔画模式：用 mathtext 官方排版（括号/分式位置可靠），再压细、略缩，
-    让公式的线宽和手写正文接近。
-    非笔画模式：保持原来的 hw_formula（手绘结构）。
+    统一用 matplotlib mathtext 官方排版：括号/分式/上下标的位置由 TeX 引擎算，
+    不会出现"分数线压在括号上、A/2 的分母掉到底下"这类自绘结构的错位。
+    笔画模式下再压细、略缩，让公式的线宽和手写正文一致。
     """
     import numpy as np
-    if STROKE_MODE:
-        a = _mathtext_alpha(tex, size * 1.06)
-        if a is not None:
-            out = np.clip(np.clip(a, 0.0, 1.0) ** 1.75, 0.0, 1.0)
-            h, w = out.shape
-            import cv2
-            return cv2.resize(out, (max(2, int(w * 0.94)), max(2, int(h * 0.94))),
-                              interpolation=cv2.INTER_AREA)
-    import hw_formula
-    return hw_formula.render_formula(tex, size, rng, warp=warp)
+    a = _mathtext_alpha(tex, size * (1.06 if STROKE_MODE else 1.0))
+    if a is None:
+        # TeX 解析失败（命令不支持等）：退回逐字符渲染，保证有输出
+        import hw_formula
+        return hw_formula.render_formula(tex, size, rng, warp=warp)
+    if not STROKE_MODE:
+        return a
+    import cv2
+    out = np.clip(np.clip(a, 0.0, 1.0) ** 1.75, 0.0, 1.0)
+    h, w = out.shape
+    return cv2.resize(out, (max(2, int(w * 0.94)), max(2, int(h * 0.94))),
+                      interpolation=cv2.INTER_AREA)
 
 
 # ----------------------------- 逐字符渲染 -----------------------------
