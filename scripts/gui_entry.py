@@ -46,7 +46,6 @@ FONTS = [
     ('霞鹜漫黑（清爽黑体）', 'LXGWManHei.ttf'),
     ('云烟（实验风格）', 'YunYan.ttf'),
     ('志莽行书（实验风格）', 'ZhiMangXing.ttf'),
-    ('悠哉（实验风格）', 'YouZaiHand.ttf'),
     ('霞鹜文楷（实验风格）', 'LXGWWenKai.ttf'),
 ]
 # (显示名, 字号倍数, 行距倍数, 字距倍数)
