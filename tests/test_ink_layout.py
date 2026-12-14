@@ -14,6 +14,15 @@ import hw_engine as hw
 
 
 class InkLayoutTests(unittest.TestCase):
+    def test_cached_original_is_not_mutated_by_callers(self):
+        hw._cached_raster_glyph.cache_clear()
+        a = hw.char_alpha("解", 54, random.Random(1), jitter=False)
+        expected = a.copy()
+        a[:] = 0
+        b = hw.char_alpha("解", 54, random.Random(2), jitter=False)
+        np.testing.assert_array_equal(b, expected)
+        self.assertGreater(hw._cached_raster_glyph.cache_info().hits, 0)
+
     def test_negative_coordinates_are_not_clipped(self):
         row = hw._InkRow()
         hw.paste(row, np.ones((12, 5), np.float32), -3, -8)
