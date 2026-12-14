@@ -266,12 +266,45 @@ FUNC_NAMES = ("arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
               "sin", "cos", "tan", "cot", "sec", "csc", "log", "ln", "exp", "max", "min", "lim")
 
 
+def _strip_box_cmds(t: str) -> str:
+    """去掉 \\boxed{..}/\\fbox{..}/\\framebox{..} 的方框，内容保留。"""
+    for cmd in ("boxed", "fbox", "framebox"):
+        key = "\\" + cmd
+        i = 0
+        while True:
+            i = t.find(key, i)
+            if i < 0:
+                break
+            j = i + len(key)
+            while j < len(t) and t[j] == " ":
+                j += 1
+            if j < len(t) and t[j] == "{":
+                depth, start = 0, j
+                while j < len(t):
+                    if t[j] == "{":
+                        depth += 1
+                    elif t[j] == "}":
+                        depth -= 1
+                        if depth == 0:
+                            j += 1
+                            break
+                    j += 1
+                t = t[:i] + t[start + 1:j - 1] + t[j:]
+            else:
+                t = t[:i] + t[j:]
+    # 表格/边框命令直接去掉，但不删内容
+    for junk in ("\\hline", "\\cline", "\\toprule", "\\midrule", "\\bottomrule"):
+        t = t.replace(junk, "")
+    return t
+
+
 def _sanitize_tex(tex: str) -> str:
     """把用户手写的 TeX 变成 matplotlib 认的写法。"""
     import re
     t = tex.strip()
     if t.startswith("$") and t.endswith("$"):
         t = t[1:-1]
+    t = _strip_box_cmds(t)
     # 全角 -> 半角
     trans = {"（": "(", "）": ")", "，": ",", "：": ":", "＝": "=", "＋": "+",
              "－": "-", "／": "/", "　": " "}
