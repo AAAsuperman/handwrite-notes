@@ -53,9 +53,6 @@ def is_hanzi(ch: str) -> bool:
 
 LATIN_FONT = "EMSTech"
 
-# 汉字骨架来源：None = hanzi-writer-data（印刷楷体）；否则是手写字体路径
-SKELETON_FONT = None
-
 
 def _cache_path(ch: str) -> str:
     return os.path.join(_CACHE_DIR, '%s.json' % ch)
@@ -253,9 +250,6 @@ class Hand:
     squash: float = 1.0          # 汉字横向压扁
     warp: float = 0.028          # 字内低频形变
     scale: float = 1.0           # 整字缩放（<1 更小）
-    bend: float = 0.014          # 单笔弯曲幅度（em）
-    trim_end: float = 0.05       # 两端各收短的比例（0~0.12）
-    connect: float = 0.13        # 相邻笔距离小于该值时连笔（em）
 
 
 HANDS = {
@@ -397,29 +391,6 @@ def write_glyph(em_strokes: Sequence[Sequence[Sequence[float]]],
                 ex = rng.random() * hand.overshoot
                 pts.append([pb[0] + (pb[0] - pa[0]) / L * ex, pb[1] + (pb[1] - pa[1]) / L * ex])
 
-        # 笔画本身的弯曲（每个字的同一笔都不一样，这是"不像字体"的关键）
-        if len(pts) >= 3:
-            bend = rng.normal(0, hand.bend)
-            m = len(pts)
-            bent = []
-            for idx, p in enumerate(pts):
-                t = idx / (m - 1)
-                q = pts[min(idx + 1, m - 1)]
-                o = pts[max(idx - 1, 0)]
-                tx, ty = q[0] - o[0], q[1] - o[1]
-                L = math.hypot(tx, ty) or 1.0
-                off = bend * math.sin(math.pi * t)
-                bent.append([p[0] - ty / L * off, p[1] + tx / L * off])
-            pts = bent
-
-        # 端点收短：真人起笔/收笔不会每次都顶到笔画的几何端点
-        if len(pts) >= 4 and hand.trim_end > 0:
-            cut0 = rng.uniform(0.0, hand.trim_end)
-            cut1 = rng.uniform(0.0, hand.trim_end)
-            n0 = max(1, int(len(pts) * cut0))
-            n1 = max(1, int(len(pts) * (1.0 - cut1)))
-            pts = pts[n0:n1] if n1 - n0 >= 2 else pts
-
         # 沿法向的低频手抖
         if len(pts) >= 3:
             w = _smooth_noise(rng, len(pts))
@@ -444,19 +415,6 @@ def write_glyph(em_strokes: Sequence[Sequence[Sequence[float]]],
             final.append([cx + ux + dx, cy + uy + dy])
         if len(final) >= 2:
             out.append(final)
-
-    # 连笔：相邻两笔的收笔/起笔靠得够近就连一条细线（行书的味道）
-    if hand.connect > 0 and len(out) >= 2:
-        linked = []
-        for i in range(len(out) - 1):
-            a_end = out[i][-1]
-            b_start = out[i + 1][0]
-            d = math.hypot(a_end[0] - b_start[0], a_end[1] - b_start[1])
-            if d < hand.connect:
-                mx = (a_end[0] + b_start[0]) / 2 + rng.normal(0, d * 0.18)
-                my = (a_end[1] + b_start[1]) / 2 + rng.normal(0, d * 0.18)
-                linked.append([[a_end[0], a_end[1]], [mx, my], [b_start[0], b_start[1]]])
-        out.extend(linked)
     return out
 
 
@@ -563,17 +521,11 @@ def render_char(ch: str, size_px: float, origin_xy: tuple[float, float],
     """把一个字画到 alpha 图里。返回 (alpha, 步进像素)；取不到笔画数据返回 None。"""
     em = None
     adv_em = None
-    uniform_pen = False
     if is_hanzi(ch):
-        if SKELETON_FONT and os.path.isfile(SKELETON_FONT):
-            import hw_skeleton
-            em, adv_em = hw_skeleton.skeleton_strokes(SKELETON_FONT, ch, px=320)
-            uniform_pen = bool(em)
-        if not em:
-            medians = load_medians(ch)
-            if medians:
-                em = medians_to_em(medians)
-            adv_em = HZ_ADV
+        medians = load_medians(ch)
+        if medians:
+            em = medians_to_em(medians)
+        adv_em = HZ_ADV
     if em is None:
         glyph = load_latin(LATIN_FONT).get(ch) or SYMBOLS.get(ch)
         if glyph:
@@ -581,15 +533,7 @@ def render_char(ch: str, size_px: float, origin_xy: tuple[float, float],
             adv_em = glyph["adv"]
     if not em:
         return None
-    if uniform_pen:
-        # 骨架本身已经是手写形状，只保留极轻的手抖
-        light = Hand(size=0.0, rot=0.0, slant=0.0, slant_jit=0.0, base=0.0, dx=0.0,
-                     stroke_move=0.0, stroke_rot=0.0, stroke_scale=0.0, wobble=0.0022,
-                     trim_start=0.0, overshoot=0.0, adv_jit=hand.adv_jit, warp=0.0,
-                     bend=0.0, trim_end=0.0, connect=0.0)
-        strokes = write_glyph(em, rng, light)
-    else:
-        strokes = write_glyph(em, rng, hand)
+    strokes = write_glyph(em, rng, hand)
     if not strokes:
         return None
 
@@ -609,16 +553,7 @@ def render_char(ch: str, size_px: float, origin_xy: tuple[float, float],
 
     for st in strokes:
         px = [((p[0] - x0) * S, (p[1] - y0) * S) for p in st]   # y 翻转：em 向上，图像向下
-        if uniform_pen:
-            n = len(px)
-            base_r = width * S * 0.40
-            radii = []
-            for i in range(n):
-                t = i / max(1, n - 1)
-                taper = min(1.0, 0.82 + t * 8.0) * (1.0 if t < 0.90 else max(0.55, 1.0 - (t - 0.90) * 4.5))
-                radii.append(base_r * taper)
-        else:
-            radii = stroke_radii(len(px), width * S, pen, rng)
+        radii = stroke_radii(len(px), width * S, pen, rng)
         stamp_stroke(canvas, px, radii)
 
     import cv2
