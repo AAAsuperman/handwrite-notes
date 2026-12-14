@@ -42,7 +42,7 @@ class LegibilityTests(unittest.TestCase):
             writer = hw.Handwriter(page_w=400, margin_l=30, margin_r=30)
             writer.add("h", "标题")
             with patch.object(hw, "draw_line", return_value=450):
-                with self.assertRaisesRegex(ValueError, "标题超出画布"):
+                with self.assertRaisesRegex(ValueError, "文字单元超出画布"):
                     writer.render(str(dest))
             self.assertFalse(dest.exists())
 
