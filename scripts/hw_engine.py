@@ -474,6 +474,16 @@ def formula_alpha(tex, size, rng, warp=0.55):
             tex = _frac_to_inline(tex)
         except Exception:
             pass
+    if STROKE_MODE:
+        try:
+            import numpy as _np
+            _g = _np.random.default_rng(int(rng.random() * 2_000_000_000))
+            _sz = size * (1.38 if ('\\frac' in tex) else 1.02)   # 分式内部按 0.78 缩，外面要放大补回来
+            a_stroke = stroke_tex_alpha(tex, _sz, _g, STROKE_HAND, STROKE_PEN)
+            if a_stroke is not None:
+                return _np.clip(a_stroke, 0.0, 1.0)
+        except Exception:
+            pass
     size = _match_math_size(size * (1.06 if STROKE_MODE else 1.0))
     a = _mathtext_alpha(tex, size)
     if a is None:
@@ -834,6 +844,154 @@ def font_math_alpha(tex: str, size: float, rng, font_path: str = None, jitter: b
         import hw_stroke as _S2
         _S2.blit(canvas, np.asarray(a, dtype=np.float32), int(x),
                  int(baseline + dy - a.shape[0]))
+        x += w
+
+    m = canvas > 0.04
+    if not m.any():
+        return None
+    ys, xs = np.nonzero(m)
+    return np.clip(canvas[ys.min():ys.max() + 1, xs.min():xs.max() + 1], 0, 1)
+
+
+def _tex_tokens(tex: str):
+    """切分：('ch', 字符, 级别) / ('frac', 分子串, 分母串)。失败返回 None。"""
+    toks = []
+    i, n = 0, len(tex)
+    while i < n:
+        c = tex[i]
+        if c == '\\':
+            j = i + 1
+            while j < n and tex[j].isalpha():
+                j += 1
+            name = tex[i + 1:j]
+
+            def read_group(k):
+                while k < n and tex[k] == ' ':
+                    k += 1
+                if k < n and tex[k] == '{':
+                    depth, start = 0, k
+                    while k < n:
+                        if tex[k] == '{':
+                            depth += 1
+                        elif tex[k] == '}':
+                            depth -= 1
+                            if depth == 0:
+                                k += 1
+                                break
+                        k += 1
+                    return tex[start + 1:k - 1], k
+                if k < n:
+                    return tex[k], k + 1
+                return '', k
+
+            if name == 'frac':
+                num, i = read_group(j)
+                den, i = read_group(i)
+                toks.append(('frac', num, den))
+                continue
+            if name in GREEK_TO_UNI:
+                toks.append(('ch', GREEK_TO_UNI[name], 0))
+            elif name in ('sin', 'cos', 'tan', 'log', 'ln', 'exp', 'max', 'min', 'cov', 'var', 'arcsin'):
+                for chx in name:
+                    toks.append(('ch', chx, 0))
+            elif name in ('left', 'right', 'mathrm', 'text', 'quad', 'displaystyle'):
+                pass
+            elif name == 'cdot':
+                toks.append(('ch', '·', 0))
+            elif name == 'times':
+                toks.append(('ch', '×', 0))
+            elif name == 'sqrt':
+                return None          # 根号暂不支持
+            else:
+                return None
+            i = j
+            continue
+        if c in '^_':
+            i += 1
+            if i < n and tex[i] == '{':
+                depth, start = 0, i
+                while i < n:
+                    if tex[i] == '{':
+                        depth += 1
+                    elif tex[i] == '}':
+                        depth -= 1
+                        if depth == 0:
+                            i += 1
+                            break
+                    i += 1
+                grp = tex[start + 1:i - 1]
+            else:
+                grp = tex[i] if i < n else ''
+                i += 1
+            for chx in grp:
+                toks.append(('ch', chx, 1 if c == '^' else -1))
+            continue
+        if c in '{} ':
+            i += 1
+            continue
+        toks.append(('ch', c, 0))
+        i += 1
+    return toks
+
+
+def stroke_tex_alpha(tex: str, size: float, rng, hand, pen, level=0):
+    """用笔画引擎排一个（可能含分式的）式子。返回 alpha 或 None。"""
+    import numpy as np
+    import hw_stroke as S
+
+    body = tex.strip()
+    if body.startswith('$') and body.endswith('$'):
+        body = body[1:-1]
+    toks = _tex_tokens(body)
+    if not toks:
+        return None
+
+    small = size * (0.66 if level else 1.0)
+    items = []      # (贴图, 宽, 相对基线的顶边 y，负数在上方)
+
+    for t in toks:
+        if t[0] == 'frac':
+            num = stroke_tex_alpha(t[1], size * 0.78, rng, hand, pen, level + 1)
+            den = stroke_tex_alpha(t[2], size * 0.78, rng, hand, pen, level + 1)
+            if num is None or den is None:
+                return None
+            import cv2
+            bar = max(2, int(round(size * 0.055)))
+            gap = int(size * 0.09)
+            w = max(num.shape[1], den.shape[1]) + int(size * 0.30)
+            h = num.shape[0] + den.shape[0] + bar + gap * 2
+            img = np.zeros((h, w), np.float32)
+            S.blit(img, num, (w - num.shape[1]) // 2, 0)
+            bar_y = num.shape[0] + gap
+            cv2.line(img, (int(size * 0.06), bar_y), (w - int(size * 0.06), bar_y), 1.0, bar)
+            S.blit(img, den, (w - den.shape[1]) // 2, bar_y + bar + gap)
+            axis = size * 0.26                      # 数学轴线在基线上方
+            y_top = -(num.shape[0] + gap + bar // 2) + axis
+            items.append((img, w, y_top))
+            continue
+
+        ch, lv = t[1], t[2]
+        sz = small * (0.60 if lv else 1.0)
+        res = S.render_char(ch, sz, (0, 0), rng, hand, pen)
+        if res is None:
+            return None
+        alpha, adv = res
+        dy = -size * 0.30 if lv > 0 else (size * 0.18 if lv < 0 else 0.0)
+        items.append((alpha, adv, dy - alpha.shape[0]))
+
+    if not items:
+        return None
+
+    asc = max(max(0.0, -it[2]) for it in items) + size * 0.08
+    desc = max(max(0.0, it[2] + it[0].shape[0]) for it in items) + size * 0.14
+    W = int(sum(it[1] for it in items)) + 8
+    H = int(asc + desc)
+    canvas = np.zeros((H, W), np.float32)
+    baseline = asc
+
+    x = 0.0
+    for img, w, y_top in items:
+        S.blit(canvas, img, int(x), int(baseline + y_top))
         x += w
 
     m = canvas > 0.04
