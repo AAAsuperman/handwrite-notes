@@ -390,7 +390,7 @@ class App:
         self.out = tk.StringVar(value=str(Path.home() / '手写笔记.png'))
         self.spec = tk.StringVar()
         self.seed = tk.StringVar(value='21')
-        self.jitter = tk.BooleanVar(value=True)
+        self.jitter = tk.BooleanVar(value=False)
         self.in_batch = False
         self.single_output = self.out.get()
         self.batch_output = str(Path.home())
@@ -485,7 +485,7 @@ class App:
         self.seed_entry = ttk.Entry(effect_fields, textvariable=self.seed, width=8)
         self.seed_entry.grid(row=2, column=3, sticky='ew')
         self.weight_var, _ = self._choice(effect_fields, '粗细', ('细', '适中', '粗'), '适中', 3, 0)
-        ttk.Checkbutton(effect_fields, text='自然字形变化', variable=self.jitter).grid(
+        ttk.Checkbutton(effect_fields, text='轮廓微调（实验）', variable=self.jitter).grid(
             row=3, column=2, columnspan=2, sticky='w', padx=(5, 0))
 
         paper = self._card(options, '纸张与背景')
