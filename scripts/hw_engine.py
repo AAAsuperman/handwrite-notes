@@ -627,7 +627,9 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
             continue
 
         is_dms = ch in DMS
-        a = char_alpha(ch, size, rng, mild=(is_dms or ch.isascii()), path=use_font, jitter=jitter)
+        # ASCII 在汉字字体里偏小：放大到和汉字视觉等高
+        _sz = size * 1.05 if ch.isascii() else size
+        a = char_alpha(ch, _sz, rng, mild=(is_dms or ch.isascii()), path=use_font, jitter=jitter)
         if a.max() <= 0.02:
             cx += size * 0.5
             continue
@@ -672,18 +674,13 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=1.18, font_pat
         if not part:
             continue
         if i % 2 == 1:
+            # 行内公式：用同一套字体逐字排（步进按字体度量，字距紧），
+            # 字形家族和正文一致；排不了再回退 mathtext
             a = None
-            # 行内公式用笔画引擎画（和汉字同一支笔同一笔压），画不了再用同族字体
-            if STROKE_MODE:
-                try:
-                    a = stroke_math_alpha(part, size * 1.02, rng, STROKE_HAND, STROKE_PEN)
-                except Exception:
-                    a = None
-            if a is None:
-                try:
-                    a = font_math_alpha(part, size * 0.96, rng, font_path=font_path, jitter=jitter)
-                except Exception:
-                    a = None
+            try:
+                a = font_math_alpha(part, size * 1.0, rng, font_path=font_path, jitter=jitter)
+            except Exception:
+                a = None
             if a is None:
                 a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng, warp=0.55 if jitter else 0)
             paste(page, a, int(cx), int(y + size * 0.30 - a.shape[0] * 0.55), color, weight)
@@ -796,7 +793,7 @@ def _parse_math_units(body: str):
 
 
 def font_math_alpha(tex: str, size: float, rng, font_path: str = None, jitter: bool = True):
-    """用和正文同一套字体渲染行内公式；复杂结构返回 None。"""
+    """行内公式：和正文同一套字体逐字排，步进按"墨宽+小间距"（字体是全角的）。"""
     import numpy as np
     body = tex.strip()
     if body.startswith('$') and body.endswith('$'):
@@ -805,43 +802,38 @@ def font_math_alpha(tex: str, size: float, rng, font_path: str = None, jitter: b
     if not units:
         return None
 
-    small = size * 0.66
-    widths, sizes = [], []
+    small = size * 0.62
+    glyphs = []
     for ch, lv in units:
         sz = small if lv else size
-        try:
-            f = ImageFont.truetype(font_path or FONT_CJK, max(8, int(round(sz))))
-            w = float(f.getlength(ch))
-        except Exception:
-            return None
-        widths.append(max(2.0, w))
-        sizes.append(sz)
-
-    # 用字体真实 metrics 开画布，否则字母下半截/下标会被裁掉
-    try:
-        _f = ImageFont.truetype(font_path or FONT_CJK, max(8, int(round(size))))
-        asc, desc = _f.getmetrics()
-    except Exception:
-        asc, desc = int(size * 1.0), int(size * 0.3)
-    pad = max(3, int(size * 0.10))
-    asc += pad + int(size * 0.34)     # 上标要留位置
-    desc += pad + int(size * 0.24)    # 下标要留位置
-    H = int(asc + desc)
-    W = int(sum(widths)) + 8
-    canvas = np.zeros((H, W), np.float32)
-    baseline = asc
-
-    x = 0.0
-    for (ch, lv), w, sz in zip(units, widths, sizes):
-        dy = -size * 0.34 if lv > 0 else (size * 0.20 if lv < 0 else 0.0)
         try:
             a = char_alpha(ch, sz, rng, path=font_path or FONT_CJK, jitter=jitter)
         except Exception:
             return None
         if a is None or getattr(a, 'size', 0) == 0:
             return None
-        # 这里 canvas 是 numpy 数组，不能用 PIL 的 paste
-        import hw_stroke as _S2
+        glyphs.append((a, sz, lv))
+
+    # 步进按墨宽（全角字体的 getlength 会把字母排得极宽）
+    widths = [g[0].shape[1] + size * 0.05 for g in glyphs]
+
+    try:
+        _f = ImageFont.truetype(font_path or FONT_CJK, max(8, int(round(size))))
+        asc, desc = _f.getmetrics()
+    except Exception:
+        asc, desc = int(size), int(size * 0.3)
+    pad = max(3, int(size * 0.10))
+    top = pad + int(size * 0.34)
+    bottom = pad + int(size * 0.24)
+    H = int(asc + desc + top + bottom)
+    W = int(sum(widths)) + 8
+    canvas = np.zeros((H, W), np.float32)
+    baseline = asc + top
+
+    import hw_stroke as _S2
+    x = 0.0
+    for (a, sz, lv), w in zip(glyphs, widths):
+        dy = -size * 0.30 if lv > 0 else (size * 0.18 if lv < 0 else 0.0)
         _S2.blit(canvas, np.asarray(a, dtype=np.float32), int(x),
                  int(baseline + dy - a.shape[0]))
         x += w
@@ -851,87 +843,6 @@ def font_math_alpha(tex: str, size: float, rng, font_path: str = None, jitter: b
         return None
     ys, xs = np.nonzero(m)
     return np.clip(canvas[ys.min():ys.max() + 1, xs.min():xs.max() + 1], 0, 1)
-
-
-def _tex_tokens(tex: str):
-    """切分：('ch', 字符, 级别) / ('frac', 分子串, 分母串)。失败返回 None。"""
-    toks = []
-    i, n = 0, len(tex)
-    while i < n:
-        c = tex[i]
-        if c == '\\':
-            j = i + 1
-            while j < n and tex[j].isalpha():
-                j += 1
-            name = tex[i + 1:j]
-
-            def read_group(k):
-                while k < n and tex[k] == ' ':
-                    k += 1
-                if k < n and tex[k] == '{':
-                    depth, start = 0, k
-                    while k < n:
-                        if tex[k] == '{':
-                            depth += 1
-                        elif tex[k] == '}':
-                            depth -= 1
-                            if depth == 0:
-                                k += 1
-                                break
-                        k += 1
-                    return tex[start + 1:k - 1], k
-                if k < n:
-                    return tex[k], k + 1
-                return '', k
-
-            if name == 'frac':
-                num, i = read_group(j)
-                den, i = read_group(i)
-                toks.append(('frac', num, den))
-                continue
-            if name in GREEK_TO_UNI:
-                toks.append(('ch', GREEK_TO_UNI[name], 0))
-            elif name in ('sin', 'cos', 'tan', 'log', 'ln', 'exp', 'max', 'min', 'cov', 'var', 'arcsin'):
-                for chx in name:
-                    toks.append(('ch', chx, 0))
-            elif name in ('left', 'right', 'mathrm', 'text', 'quad', 'displaystyle'):
-                pass
-            elif name == 'cdot':
-                toks.append(('ch', '·', 0))
-            elif name == 'times':
-                toks.append(('ch', '×', 0))
-            elif name == 'sqrt':
-                return None          # 根号暂不支持
-            else:
-                return None
-            i = j
-            continue
-        if c in '^_':
-            i += 1
-            if i < n and tex[i] == '{':
-                depth, start = 0, i
-                while i < n:
-                    if tex[i] == '{':
-                        depth += 1
-                    elif tex[i] == '}':
-                        depth -= 1
-                        if depth == 0:
-                            i += 1
-                            break
-                    i += 1
-                grp = tex[start + 1:i - 1]
-            else:
-                grp = tex[i] if i < n else ''
-                i += 1
-            for chx in grp:
-                toks.append(('ch', chx, 1 if c == '^' else -1))
-            continue
-        if c in '{} ':
-            i += 1
-            continue
-        toks.append(('ch', c, 0))
-        i += 1
-    return toks
 
 
 def stroke_tex_alpha(tex: str, size: float, rng, hand, pen, level=0):
