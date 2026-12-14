@@ -47,10 +47,10 @@ FONTS = [
     ('新叶念体（默认·行书）', 'XinYeNianTi.ttf'),
     ('青叶手写体（清秀）', 'QingYeHand.ttf'),
     ('华阳手写体（圆润）', 'HuaYangHand.ttf'),
-    ('神韵英子楷书（端正）', 'ShenYunKai.ttf'),
+    ('神韵楷（端正）', 'ShenYunKai.ttf'),
     ('悠哉手写（随性）', 'YouZaiHand.ttf'),
     ('云烟手写（细瘦）', 'YunYan.ttf'),
-    ('志莽行书（连笔快写）', 'ZhiMangXing.ttf'),
+    ('纸茫行（连笔快写）', 'ZhiMangXing.ttf'),
     ('霞鹜文楷（工整）', 'LXGWWenKai.ttf'),
     ('霞鹜漫黑（清爽黑体）', 'LXGWManHei.ttf'),
 ]
@@ -708,7 +708,10 @@ class App:
             self.batch_status.set(f'已选择 {len(paths)} 个文本文件。')
 
     def choose_font(self):
-        path = filedialog.askopenfilename(title='导入正文字体', filetypes=[('字体文件', '*.ttf *.otf *.ttc')])
+        _lib = r'E:\字体库-可导入'
+        path = filedialog.askopenfilename(
+            initialdir=_lib if os.path.isdir(_lib) else None,
+            title='导入正文字体', filetypes=[('字体文件', '*.ttf *.otf *.ttc')])
         if not path:
             return
         try:
