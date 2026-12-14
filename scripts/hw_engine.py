@@ -310,6 +310,88 @@ def _mathtext_alpha(tex, size):
     return np.clip(a[ys.min():ys.max() + 1, xs.min():xs.max() + 1], 0, 1)
 
 
+FRAC_STYLE = "竖式"      # "竖式" = 分数线上下；"横式" = a/b
+
+
+import re as _re_mod
+
+
+def _need_paren(s: str) -> bool:
+    """分子/分母需要额外加括号吗？单个原子、函数调用、已带括号的都不需要。"""
+    import re
+    t = s.strip()
+    if not t:
+        return False
+    if len(t) == 1 or re.fullmatch(r"[A-Za-z0-9]+", t):
+        return False
+    if _re_mod.match(r"\\?(sin|cos|tan|cot|log|ln|exp|max|min|sqrt)\b", t):
+        return False
+    return not _wrapped(t)
+
+
+def _wrapped(s: str) -> bool:
+    """整个式子已经被一对括号包住（或只有一个字符）就不用再加括号。"""
+    t = s.strip()
+    if len(t) <= 1:
+        return True
+    if not (t.startswith("(") and t.endswith(")")):
+        return False
+    depth = 0
+    for i, ch in enumerate(t):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0 and i != len(t) - 1:
+                return False
+    return True
+
+
+def _frac_to_inline(tex: str) -> str:
+    """把 \\frac{A}{B} 改写成 (A)/(B)，嵌套也处理。"""
+    out = []
+    i = 0
+    n = len(tex)
+    while i < n:
+        if tex.startswith("\\frac", i):
+            j = i + 5
+            while j < n and tex[j] == " ":
+                j += 1
+            args = []
+            for _ in range(2):
+                if j < n and tex[j] == "{":
+                    depth = 0
+                    start = j
+                    while j < n:
+                        if tex[j] == "{":
+                            depth += 1
+                        elif tex[j] == "}":
+                            depth -= 1
+                            if depth == 0:
+                                j += 1
+                                break
+                        j += 1
+                    args.append(tex[start + 1:j - 1])
+                elif j < n:
+                    args.append(tex[j])
+                    j += 1
+                else:
+                    args.append("")
+            a = _frac_to_inline(args[0])
+            b = _frac_to_inline(args[1])
+            if _need_paren(a):
+                a = "\\left(" + a + "\\right) "
+            if _need_paren(b):
+                b = "\\left(" + b + "\\right) "
+
+            out.append(a + "/" + b)
+            i = j
+            continue
+        out.append(tex[i])
+        i += 1
+    return "".join(out)
+
+
 def formula_alpha(tex, size, rng, warp=0.55):
     """LaTeX -> alpha。
 
@@ -318,6 +400,11 @@ def formula_alpha(tex, size, rng, warp=0.55):
     笔画模式下再压细、略缩，让公式的线宽和手写正文一致。
     """
     import numpy as np
+    if FRAC_STYLE == "横式":
+        try:
+            tex = _frac_to_inline(tex)
+        except Exception:
+            pass
     a = _mathtext_alpha(tex, size * (1.06 if STROKE_MODE else 1.0))
     if a is None:
         # TeX 解析失败（命令不支持等）：退回逐字符渲染，保证有输出
@@ -567,7 +654,7 @@ class Handwriter:
     def __init__(self, page_w=1650, margin_l=120, margin_r=100, seed=21,
                  wrap_chars=26, cjk_font=None, ink=None, paper=None,
                  font_scale=1.0, line_gap=1.0, char_gap=1.0, paper_pattern="空白纸", weight=0, jitter=True,
-                 stroke=False, stroke_hand=None, paper_image=None):
+                 stroke=False, stroke_hand=None, paper_image=None, frac_style="竖式"):
         self.page_w = page_w
         self.ml, self.mr = margin_l, margin_r
         self.maxw = page_w - margin_l - margin_r
@@ -578,6 +665,8 @@ class Handwriter:
         self.paper = paper or PAPER
         self.paper_pattern = paper_pattern
         self.paper_image = paper_image or None
+        global FRAC_STYLE
+        FRAC_STYLE = frac_style or "竖式"
         self.paper_rules = None      # (首线 y, 线距)，导入纸张时自动检测
         self.weight = weight
         self.jitter = jitter

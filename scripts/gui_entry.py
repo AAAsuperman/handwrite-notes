@@ -237,7 +237,7 @@ def make_writer(lines, seed=21, width=1650, wrap=26, style=None, *, source_spans
                         char_gap=st.get('char_gap', 1.0), paper_pattern=st.get('pattern', '空白纸'),
                         weight=st.get('weight', 0), jitter=st.get('jitter', True),
                         stroke=st.get('stroke', False), stroke_hand=st.get('stroke_hand', '标准'),
-                        paper_image=st.get('paper_image'))
+                        paper_image=st.get('paper_image'), frac_style=st.get('frac_style', '竖式'))
     for index, (kind, text) in enumerate(lines):
         writer.add(kind, text, source_span=source_spans[index] if source_spans is not None else None)
     return writer
@@ -504,10 +504,11 @@ class App:
         self.space_var, _ = self._choice(effect_fields, '字距', [x[0] for x in SPACING], '标准', 2, 0)
         self._label(effect_fields, '种子').grid(row=2, column=2, padx=(8, 3))
         ttk.Checkbutton(effect_fields, text='每次换写法', variable=self.vary).grid(
-            row=5, column=4, sticky='w', padx=(4, 0))
+            row=4, column=0, columnspan=2, sticky='w')
         self.seed_entry = ttk.Entry(effect_fields, textvariable=self.seed, width=8)
         self.seed_entry.grid(row=2, column=3, sticky='ew')
         self.weight_var, _ = self._choice(effect_fields, '粗细', ('细', '适中', '粗'), '适中', 3, 0)
+        self.frac_var, _ = self._choice(effect_fields, '分式', ('竖式', '横式'), '竖式', 6, 0)
         ttk.Checkbutton(effect_fields, text='字形微抖', variable=self.jitter).grid(
             row=3, column=2, columnspan=2, sticky='w', padx=(5, 0))
         ttk.Checkbutton(effect_fields, text='笔画手写', variable=self.stroke).grid(
@@ -913,6 +914,7 @@ class App:
             'jitter': self.jitter.get(),
             'stroke': self.stroke.get(),
             'stroke_hand': self.hand_var.get(),
+            'frac_style': self.frac_var.get(),
             'paper_image': self.paper_image_path,
             'font_scale': size[1],
             'line_gap': size[2] * find(SPACING, self.line_var.get())[1],
