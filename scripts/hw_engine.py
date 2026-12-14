@@ -664,7 +664,12 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=1.18, font_pat
         if i % 2 == 1:
             a = None
             try:
-                a = font_math_alpha(part, size, rng, font_path=font_path, jitter=jitter)
+                a = font_math_alpha(part, size * 0.94, rng, font_path=font_path, jitter=jitter)
+                if a is not None:
+                    import cv2 as _cv
+                    a = np.clip(np.asarray(a, dtype=np.float32), 0.0, 1.0) ** 1.55
+                    a = _cv.resize(a, (max(2, int(a.shape[1] * 0.97)), max(2, int(a.shape[0] * 0.97))),
+                                   interpolation=_cv.INTER_AREA)
             except Exception:
                 a = None
             if a is None:
@@ -1052,9 +1057,8 @@ class Handwriter:
             import hw_stroke as _hs
             STROKE_HAND, _pen_w = _hs.hand_preset(stroke_hand or "标准")
             # 「粗细」直接调笔宽：细 0.85 / 适中 1.0 / 粗 1.25
-            # 1.45：笔画线宽对齐字体笔画（字体字干约 0.075em，笔画预设只有 0.046em）
-            _w = {1: 1.20, 0: 1.0}.get(int(weight or 0), 0.80)
-            STROKE_PEN = _hs.Pen(width=_pen_w * 1.45 * _w)
+            _w = {1: 1.28, 0: 1.0}.get(int(weight or 0), 0.86)
+            STROKE_PEN = _hs.Pen(width=_pen_w * _w)
         self.fs = {k: max(8, int(round(v * font_scale))) for k, v in self.FS.items()}
         self.line_gap = line_gap
         self.char_gap = char_gap
