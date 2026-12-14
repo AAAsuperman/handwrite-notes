@@ -15,6 +15,7 @@ if HERE not in sys.path:
 
 import hw_engine as he
 from hw_engine import Handwriter
+from stroke_pack import StrokePack
 from render_notes import load_spec
 
 # ---- 视觉主题 ----
@@ -235,7 +236,8 @@ def make_writer(lines, seed=21, width=1650, wrap=26, style=None, *, source_spans
                         char_gap=st.get('char_gap', 1.0), paper_pattern=st.get('pattern', '空白纸'),
                          weight=st.get('weight', 0), jitter=st.get('jitter', True),
                          background_image=st.get('background_image'),
-                         background_fit=st.get('background_fit', '铺满'))
+                         background_fit=st.get('background_fit', '铺满'),
+                         stroke_pack=st.get('stroke_pack'))
     for index, (kind, text) in enumerate(lines):
         writer.add(kind, text, source_span=source_spans[index] if source_spans is not None else None)
     return writer
@@ -463,6 +465,13 @@ class App:
         ttk.Button(font_row, text='导入字体', command=self.choose_font).pack(side='right', padx=(6, 0))
         tiles = tk.Frame(writing, bg=C_CARD)
         tiles.pack(fill='x', pady=(7, 0))
+        self.stroke_pack = None
+        self.stroke_pack_status = tk.StringVar(value='未使用独立字形库')
+        pack_row = tk.Frame(writing, bg=C_CARD)
+        pack_row.pack(fill='x', pady=(5, 0))
+        ttk.Button(pack_row, text='导入字形库', command=self.choose_stroke_pack).pack(side='left')
+        ttk.Button(pack_row, text='清除', command=self.clear_stroke_pack).pack(side='right')
+        self._label(writing, variable=self.stroke_pack_status).pack(anchor='w', pady=(2, 0))
         self.font_samples = []
         for i, (name, path) in enumerate(self.font_paths.items()):
             sample = Image.new('RGBA', (66, 25))
@@ -687,6 +696,23 @@ class App:
         self.font_combo.configure(values=tuple(self.font_paths))
         self.font_var.set(name)
 
+    def choose_stroke_pack(self):
+        path = filedialog.askopenfilename(title='导入自绘字形库',
+                                          filetypes=[('字形库 JSON', '*.json')])
+        if not path:
+            return
+        try:
+            pack = StrokePack.load(path)
+        except (OSError, ValueError, TypeError) as exc:
+            messagebox.showerror('无法读取字形库', str(exc))
+            return
+        self.stroke_pack = pack
+        self.stroke_pack_status.set(f'{pack.name} · {len(pack.glyphs)} 字 / {pack.variant_count} 种写法')
+
+    def clear_stroke_pack(self):
+        self.stroke_pack = None
+        self.stroke_pack_status.set('未使用独立字形库')
+
     def choose_style(self):
         dialog = tk.Toplevel(self.root)
         dialog.title('样式模板')
@@ -875,6 +901,7 @@ class App:
         size = find(SIZES, self.size_var.get())
         return {
             'font': str(self.font_paths[self.font_var.get()]),
+            'stroke_pack': self.stroke_pack,
             'ink': find(INKS, self.ink_var.get())[1],
             'paper': find(PAPERS, self.paper_var.get())[1],
             'background_image': self.background_image.get().strip() or None,
