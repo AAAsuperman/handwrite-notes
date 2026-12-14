@@ -52,6 +52,7 @@ def is_hanzi(ch: str) -> bool:
 
 
 LATIN_FONT = "EMSTech"
+LATIN_SCALE = 1.10     # 拉丁字符整体放大系数（和汉字视觉等高）
 
 
 def _cache_path(ch: str) -> str:
@@ -528,6 +529,8 @@ def render_char(ch: str, size_px: float, origin_xy: tuple[float, float],
         adv_em = HZ_ADV
     if em is None:
         glyph = load_latin(LATIN_FONT).get(ch) or SYMBOLS.get(ch)
+        if glyph:
+            size_px = size_px * LATIN_SCALE
         if glyph:
             em = [[[p[0], p[1]] for p in st] for st in glyph["strokes"] if len(st) >= 1]
             adv_em = glyph["adv"]

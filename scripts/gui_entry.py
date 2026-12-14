@@ -48,6 +48,10 @@ FONTS = [
     ('青叶手写体（清秀）', 'QingYeHand.ttf'),
     ('华阳手写体（圆润）', 'HuaYangHand.ttf'),
     ('神韵英子楷书（端正）', 'ShenYunKai.ttf'),
+    ('悠哉手写（随性）', 'YouZaiHand.ttf'),
+    ('云烟手写（细瘦）', 'YunYan.ttf'),
+    ('志莽行书（连笔快写）', 'ZhiMangXing.ttf'),
+    ('霞鹜文楷（工整）', 'LXGWWenKai.ttf'),
     ('霞鹜漫黑（清爽黑体）', 'LXGWManHei.ttf'),
 ]
 # (显示名, 字号倍数, 行距倍数, 字距倍数)

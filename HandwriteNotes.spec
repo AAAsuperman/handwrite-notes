@@ -4,6 +4,7 @@ root = Path(SPECPATH)
 fonts = [
     "HWKalam.ttf", "XinYeNianTi.ttf", "QingYeHand.ttf",
     "HuaYangHand.ttf", "ShenYunKai.ttf", "LXGWManHei.ttf",
+    "YouZaiHand.ttf", "YunYan.ttf", "ZhiMangXing.ttf", "LXGWWenKai.ttf",
 ]
 assets = [(str(root / "fonts" / file), "fonts") for file in fonts]
 assets += [(str(root / folder), folder) for folder in ("assets", "examples")]
