@@ -37,6 +37,13 @@ CENTER = set('=−-+≈<>≤≥/\|()[]∠×÷·')   # 居中类：对齐数字�
 MID_CJK = set('一二三')                # 横画矮字：按视觉中线（按基线会沉到字底）
 LOW = set('φθδλαβγεμπρσΦΣΩ')           # 希腊字母：按基线
 
+# ---- 笔画引擎开关（默认关闭，保持原行为）----
+# True 时：汉字走 hw_stroke 的笔画中线渲染；ASCII / 公式仍走原字体轮廓
+STROKE_MODE = False
+STROKE_HAND = None      # hw_stroke.Hand 实例；None 用默认
+STROKE_PEN = None       # hw_stroke.Pen 实例；None 用默认
+_HS = None
+
 _FONT_CACHE = {}
 _MT_READY = False
 
@@ -97,8 +104,34 @@ def draw_paper_pattern(page, pattern, color):
 
 
 # ----------------------------- 字形 -----------------------------
+def _is_hanzi(ch):
+    return '\u3400' <= ch <= '\u9fff'
+
+
+def _stroke_alpha(ch, size, rng):
+    """用笔画引擎渲染一个汉字；取不到数据返回 None（调用方回退到字体）。"""
+    global _HS
+    if _HS is None:
+        import hw_stroke
+        _HS = hw_stroke
+    import numpy as _np
+    seed = int(rng.random() * 2_000_000_000)
+    g = _np.random.default_rng(seed)
+    res = _HS.render_char(ch, size, (0.0, 0.0), g,
+                          STROKE_HAND or _HS.Hand(), STROKE_PEN or _HS.Pen())
+    return None if res is None else res[0]
+
+
 def char_alpha(ch, size, rng, mild=False, path=FONT_CJK, jitter=True):
-    """字体轮廓 + 低频位移场（不模糊、不旋转）。"""
+    """字体轮廓 + 低频位移场（不模糊、不旋转）。
+
+    STROKE_MODE 打开时，汉字改走笔画中线渲染（每笔单独抖动 + 笔压），
+    字形不再来自字体文件；ASCII 与公式保持原路线。
+    """
+    if STROKE_MODE and not ch.isascii() and _is_hanzi(ch):
+        a = _stroke_alpha(ch, size, rng)
+        if a is not None:
+            return a
     font = _font(size, path)
     pad = int(size * 0.5)
     box = int(size * 2.6)
@@ -407,7 +440,8 @@ class Handwriter:
 
     def __init__(self, page_w=1650, margin_l=120, margin_r=100, seed=21,
                  wrap_chars=26, cjk_font=None, ink=None, paper=None,
-                 font_scale=1.0, line_gap=1.0, char_gap=1.0, paper_pattern="空白纸", weight=0, jitter=True):
+                 font_scale=1.0, line_gap=1.0, char_gap=1.0, paper_pattern="空白纸", weight=0, jitter=True,
+                 stroke=False, stroke_hand=None):
         self.page_w = page_w
         self.ml, self.mr = margin_l, margin_r
         self.maxw = page_w - margin_l - margin_r
@@ -419,6 +453,18 @@ class Handwriter:
         self.paper_pattern = paper_pattern
         self.weight = weight
         self.jitter = jitter
+        global STROKE_MODE, STROKE_HAND
+        STROKE_MODE = bool(stroke)
+        if stroke:
+            import hw_stroke as _hs
+            hand = _hs.Hand()
+            if stroke_hand == "工整":
+                hand.size, hand.rot, hand.slant, hand.adv_jit = 0.015, 0.02, 0.04, 0.04
+                hand.warp, hand.stroke_rot = 0.015, 0.03
+            elif stroke_hand == "潦草":
+                hand.size, hand.rot, hand.slant, hand.adv_jit = 0.05, 0.05, 0.09, 0.11
+                hand.warp, hand.stroke_rot = 0.045, 0.07
+            STROKE_HAND = hand
         self.fs = {k: max(8, int(round(v * font_scale))) for k, v in self.FS.items()}
         self.line_gap = line_gap
         self.char_gap = char_gap

@@ -230,7 +230,8 @@ def make_writer(lines, seed=21, width=1650, wrap=26, style=None, *, source_spans
                         cjk_font=st.get('font'), ink=st.get('ink'), paper=st.get('paper'),
                         font_scale=st.get('font_scale', 1.0), line_gap=st.get('line_gap', 1.0),
                         char_gap=st.get('char_gap', 1.0), paper_pattern=st.get('pattern', '空白纸'),
-                        weight=st.get('weight', 0), jitter=st.get('jitter', True))
+                        weight=st.get('weight', 0), jitter=st.get('jitter', True),
+                        stroke=st.get('stroke', False), stroke_hand=st.get('stroke_hand', '标准'))
     for index, (kind, text) in enumerate(lines):
         writer.add(kind, text, source_span=source_spans[index] if source_spans is not None else None)
     return writer
@@ -384,6 +385,7 @@ class App:
         self.spec = tk.StringVar()
         self.seed = tk.StringVar(value='21')
         self.jitter = tk.BooleanVar(value=True)
+        self.stroke = tk.BooleanVar(value=False)   # 汉字走笔画引擎（每个字一笔一笔写）
         self.in_batch = False
         self.single_output = self.out.get()
         self.batch_output = str(Path.home())
@@ -478,6 +480,8 @@ class App:
         self.weight_var, _ = self._choice(effect_fields, '粗细', ('细', '适中', '粗'), '适中', 3, 0)
         ttk.Checkbutton(effect_fields, text='字形微抖', variable=self.jitter).grid(
             row=3, column=2, columnspan=2, sticky='w', padx=(5, 0))
+        ttk.Checkbutton(effect_fields, text='笔画手写', variable=self.stroke).grid(
+            row=4, column=2, columnspan=2, sticky='w', padx=(5, 0))
 
         paper = self._card(options, '纸张与背景')
         paper.pack(fill='x')
@@ -850,6 +854,7 @@ class App:
             'pattern': self.pattern.get(),
             'weight': {'细': -1, '适中': 0, '粗': 1}[self.weight_var.get()],
             'jitter': self.jitter.get(),
+            'stroke': self.stroke.get(),
             'font_scale': size[1],
             'line_gap': size[2] * find(SPACING, self.line_var.get())[1],
             'char_gap': size[3] * find(SPACING, self.space_var.get())[2],

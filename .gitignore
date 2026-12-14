@@ -10,3 +10,6 @@ scripts/_*.py
 handwrite-notes*.exe
 !/HandwriteNotes.spec
 !/assets/feather.png
+
+# 笔画数据缓存（首次运行时自动下载）
+.stroke-cache/
