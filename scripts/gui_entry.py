@@ -488,7 +488,7 @@ class App:
         self.preview_folder = tempfile.TemporaryDirectory(prefix='handwrite-preview-')
         self.font_paths = {label.split('（')[0]: Path(_font_dir(), file) for label, file in FONTS}
 
-        root.title('手迹工坊  2.4.1')
+        root.title('手迹工坊  2.4.2')
         root.geometry(f'{min(1320, root.winfo_screenwidth() - 48)}x{min(830, root.winfo_screenheight() - 105)}')
         root.minsize(990, 620)
         root.configure(bg=C_BG)

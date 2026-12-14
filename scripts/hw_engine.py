@@ -532,6 +532,60 @@ def erase_frame_lines(a, thr=0.55):
     return out
 
 
+def _vary_math_marks(alpha, generator, strength, size):
+    """Vary each isolated mark within its bounds, grouping paired equals strokes."""
+    import cv2
+    import numpy as np
+
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (alpha > .06).astype(np.uint8), connectivity=8)
+    height, width = alpha.shape
+    result = alpha.copy()
+    bars = {}
+    for label in range(1, count):
+        x, y, w, h, area = map(int, stats[label])
+        if area < 5 or max(w, h) > size * 1.65:
+            continue
+        if w > 3 * h:
+            # Only vary short horizontal strokes when they form an equals sign.
+            key = (x, w)
+            previous = bars.get(key)
+            bars[key] = (label, y, h)
+            if not previous or w > size or not 1.4*h < y-previous[1] < .85*w:
+                continue
+            first, top, thickness = previous
+            if abs(thickness-h) > 1:
+                continue
+            ids = (first, label)
+            h, y = y+h-top, top
+            del bars[key]
+        else:
+            if h < .24*size or w < 3:
+                continue
+            ids = (label,)
+        left, right = max(0,x-1), min(width,x+w+1)
+        top, bottom = max(0,y-1), min(height,y+h+1)
+        region = np.s_[top:bottom, left:right]
+        local = labels[region]
+        mask = np.isin(local, ids)
+        if np.any((local != 0) & ~mask):
+            continue
+        tile = alpha[region]
+        yy, xx = np.indices(tile.shape, dtype=np.float32)
+        u = (xx - (x-left) - (w-1)/2) * (2/max(w,1))
+        v = (yy - (y-top) - (h-1)/2) * (2/max(h,1))
+        lean, bow, tilt, pressure = generator.uniform(-1,1,4)
+        amount = min(1.45, strength) * min(1.2, size/42)
+        dx = (lean*.78*v + bow*.58*(1-v*v)) * amount
+        dy = (tilt*.52*u + bow*.24*(1-u*u)) * amount
+        if len(ids) == 2:
+            dx = lean*.45*u*amount
+        warped = cv2.remap(tile, (xx+dx).astype(np.float32), (yy+dy).astype(np.float32), cv2.INTER_LINEAR,
+                           borderMode=cv2.BORDER_REPLICATE)
+        result[region] = np.clip(warped * (1 + .065*pressure*amount), 0, 1)
+    return result
+
+
 def _pen_math(a, rng, strength, size):
     """Vary ink width and local slant while keeping the typeset anchors."""
     import cv2
@@ -539,6 +593,7 @@ def _pen_math(a, rng, strength, size):
     if strength <= 0:
         return a
     g = np.random.default_rng(int(rng.random()*2**32))
+    a = _vary_math_marks(a, g, strength, size)
     h,w = a.shape
     yy,xx = np.indices((h,w), dtype=np.float32)
     def field(step):
