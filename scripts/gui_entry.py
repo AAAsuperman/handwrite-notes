@@ -470,6 +470,7 @@ class App:
         pack_row = tk.Frame(writing, bg=C_CARD)
         pack_row.pack(fill='x', pady=(5, 0))
         ttk.Button(pack_row, text='导入字形库', command=self.choose_stroke_pack).pack(side='left')
+        ttk.Button(pack_row, text='采集字形', command=self.open_stroke_capture).pack(side='left', padx=3)
         ttk.Button(pack_row, text='清除', command=self.clear_stroke_pack).pack(side='right')
         self._label(writing, variable=self.stroke_pack_status).pack(anchor='w', pady=(2, 0))
         self.font_samples = []
@@ -695,6 +696,12 @@ class App:
         self.font_paths[name] = Path(path)
         self.font_combo.configure(values=tuple(self.font_paths))
         self.font_var.set(name)
+
+    def open_stroke_capture(self):
+        from stroke_capture import Capture
+        dialog = tk.Toplevel(self.root)
+        dialog.transient(self.root)
+        Capture(dialog)
 
     def choose_stroke_pack(self):
         path = filedialog.askopenfilename(title='导入自绘字形库',
