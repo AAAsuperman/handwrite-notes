@@ -223,7 +223,7 @@ python -m unittest discover -s tests -v
 
 ## 原创字形库（可选）
 
-运行 `python scripts/stroke_capture.py`，输入一个汉字，在方格内用鼠标或手写笔书写，
+在桌面版「手写样式」点击「采集字形」（也可运行 `python scripts/stroke_capture.py`），输入一个汉字，在方格内用鼠标或手写笔书写，
 点击「保存这个写法」。同一个字可以独立绘制多次。完成后导出 JSON。
 仅录入自己创作或获得授权的字形。
 
@@ -236,4 +236,4 @@ python -m unittest discover -s tests -v
 字库格式为 version=1，name 为名称，glyphs 为汉字到写法列表的映射。
 每个写法由笔画列表组成，每笔包含 width（相对方格宽度）和 points（0–1 的二维坐标）。
 资源独立于字体，不执行外部代码。本版本未内置完整的新手写字库，
-也不宣称复刻真实个人笔迹；采集工具目前作为独立源码脚本提供。
+也不宣称复刻真实个人笔迹；采集工具可从桌面版打开，也可独立运行。
