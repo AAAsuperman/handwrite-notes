@@ -533,8 +533,11 @@ class App:
         custom.pack(fill='x', pady=(4, 0))
         self.paper_image_label = tk.StringVar(value='未导入（用上面的纸色）')
         ttk.Button(custom, text='导入纸张照片', command=self._pick_paper_image).pack(side='left')
-        ttk.Label(custom, textvariable=self.paper_image_label, style='Hint.TLabel').pack(side='left', padx=8)
-        ttk.Button(custom, text='清除', command=self._clear_paper_image).pack(side='left')
+        ttk.Button(custom, text='清除', command=self._clear_paper_image).pack(side='left', padx=(6, 0))
+        note = tk.Frame(paper, bg=C_CARD)
+        note.pack(fill='x', pady=(3, 0))
+        ttk.Label(note, textvariable=self.paper_image_label, style='Hint.TLabel',
+                  wraplength=320, justify='left').pack(side='left')
         self.ink_var, _ = self._choice(colors, '墨色', [x[0] for x in INKS], INKS[0][0], 1, 0)
 
         row = tk.Frame(output, bg=C_CARD)
