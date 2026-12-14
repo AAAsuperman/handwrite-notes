@@ -368,7 +368,8 @@ def _match_math_size(size: float, font_path: str = None) -> float:
     key = (round(size, 1), font_path or FONT_CJK)
     if key in _MATH_SIZE_CACHE:
         return _MATH_SIZE_CACHE[key]
-    want = _text_glyph_h('X', size, font_path)       # 汉字字体里 X 的高度
+    # 目标：公式里的 E/X 高度 ≈ 汉字字符高度的 85%（手写笔记里变量和汉字差不多大）
+    want = 0.85 * _text_glyph_h('国', size, font_path)
     probe = size
     got = 0.0
     try:
@@ -1021,14 +1022,21 @@ def _accent_image(kind, body, size, rng):
     S.blit(img, body, 0, pad)
     top = pad - int(size * 0.06)
     lw = max(2.0, size * 0.05)
+    # 按墨迹居中（不然帽子会画到字旁边）
+    cols = np.nonzero((body > 0.3).any(axis=0))[0]
+    if len(cols):
+        x0, x1 = int(cols[0]), int(cols[-1]) + 1
+    else:
+        x0, x1 = 0, w
+    cw = max(8.0, float(x1 - x0))
     if kind == "hat":
-        pts = [[w * 0.28, top], [w * 0.5, top - size * 0.14], [w * 0.72, top]]
+        pts = [[x0 + cw * 0.18, top], [x0 + cw * 0.5, top - size * 0.13], [x0 + cw * 0.82, top]]
         S.stroke_line(img, pts, lw, rng)
     elif kind == "bar":
-        S.stroke_line(img, [[w * 0.22, top - size * 0.06], [w * 0.78, top - size * 0.06]], lw, rng)
+        S.stroke_line(img, [[x0 + cw * 0.10, top - size * 0.06], [x0 + cw * 0.90, top - size * 0.06]], lw, rng)
     elif kind == "tilde":
-        pts = [[w * 0.22, top - size * 0.02], [w * 0.38, top - size * 0.10],
-               [w * 0.58, top - size * 0.02], [w * 0.76, top - size * 0.08]]
+        pts = [[x0 + cw * 0.10, top - size * 0.02], [x0 + cw * 0.35, top - size * 0.10],
+               [x0 + cw * 0.65, top - size * 0.02], [x0 + cw * 0.90, top - size * 0.08]]
         S.stroke_line(img, pts, lw, rng)
     else:  # vec
         S.stroke_line(img, [[w * 0.25, top - size * 0.04], [w * 0.75, top - size * 0.04]], lw, rng)
@@ -1360,7 +1368,7 @@ class Handwriter:
       'gap' 空行
     """
 
-    FS = {'h': 56, 't': 54, 'm': 54, 'f': 64}   # 整行公式比正文大一档，分式才不显小   # f 也是 54，真实字号由 _match_math_size 按实测比例换
+    FS = {'h': 56, 't': 54, 'm': 54, 'f': 50}   # 笔画公式里大写字母约占 1.05em，50 时视觉和 54 的汉字相当   # f 也是 54，真实字号由 _match_math_size 按实测比例换
     LH = {'h': 76, 't': 88, 'm': 88, 'f': 70, 'gap': 40}
 
     def __init__(self, page_w=1650, margin_l=120, margin_r=100, seed=21,
