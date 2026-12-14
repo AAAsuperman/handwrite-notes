@@ -9,7 +9,7 @@
   1. 清晰第一：不加高斯模糊、不做逐字旋转插值。
   2. 字体：中文/数字/希腊/符号统一用新叶念体；复杂公式结构用 mathtext + 手写英文字体。
   3. 粗细一致：固定墨色，符号不额外放大/加深。
-  4. 同字不同形：低频位移场（汉字 amp 0.42，ASCII/数字 0.18）+ 轻微缩放，不旋转。
+  4. 同字不同形：汉字采用有界低频结构变形；ASCII/数字沿用原有轻微位移，不旋转。
   5. 逐字符渲染：含符号的文字绝不能整串 draw.text。
   6. 符号垂直对齐分四类（度分秒贴右上 / 居中类对齐数字中线 / 希腊字母按基线 / 一二三按视觉中线）。
   7. 排版：按语义断行、孤行清零；公式行整行不折行。
@@ -97,6 +97,37 @@ def draw_paper_pattern(page, pattern, color):
 
 
 # ----------------------------- 字形 -----------------------------
+def _is_han(ch):
+    return len(ch) == 1 and (0x3400 <= ord(ch) <= 0x9fff or
+                             0x20000 <= ord(ch) <= 0x323af)
+
+
+def _natural_han_alpha(a, rng):
+    """Smooth, bounded structural variation, preserving the glyph canvas."""
+    h, w = a.shape
+    if min(h, w) < 8 or not np.any(a > 0.3):
+        return a
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    u = xx / (w - 1) * 2 - 1
+    v = yy / (h - 1) * 2 - 1
+    limit = min(1.5, max(0.25, min(h, w) * 0.028))
+    dx = cv2.resize(np.array([[rng.uniform(-1, 1) for _ in range(3)]
+                              for _ in range(2)], np.float32),
+                    (w, h), interpolation=cv2.INTER_CUBIC)
+    dy = cv2.resize(np.array([[rng.uniform(-1, 1) for _ in range(2)]
+                              for _ in range(3)], np.float32),
+                    (w, h), interpolation=cv2.INTER_CUBIC)
+    edge = np.clip((1 - np.maximum(np.abs(u), np.abs(v))) * 5, 0, 1)
+    dx = np.clip(dx * 0.65 + u * rng.uniform(-0.45, 0.45)
+                 + v * rng.uniform(-0.35, 0.35), -1, 1)
+    dy = np.clip(dy * 0.65 + v * rng.uniform(-0.45, 0.45)
+                 + u * rng.uniform(-0.35, 0.35), -1, 1)
+    out = cv2.remap(a, xx + dx * edge * limit, yy + dy * edge * limit,
+                    cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
+                    borderValue=0)
+    return np.clip(out * rng.uniform(0.96, 1.0), 0, 1)
+
+
 def char_alpha(ch, size, rng, mild=False, path=FONT_CJK, jitter=True):
     """字体轮廓 + 低频位移场（不模糊、不旋转）。"""
     font = _font(size, path)
@@ -112,6 +143,8 @@ def char_alpha(ch, size, rng, mild=False, path=FONT_CJK, jitter=True):
               max(0, xs.min() - 2):min(a.shape[1], xs.max() + 3)]
     if not jitter:
         return a
+    if not mild and _is_han(ch) and ch not in MID_CJK:
+        return _natural_han_alpha(a, rng)
     h, w = a.shape
     # 幅度要小：抖过头会显假、看着不舒服
     amp = 0.18 if (mild or ch.isascii()) else 0.42
