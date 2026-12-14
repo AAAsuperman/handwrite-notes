@@ -255,10 +255,23 @@ def paste(page, a, px, py, color=INK, weight=0):
 
 # ----------------------------- 公式 -----------------------------
 def formula_alpha(tex, size, rng, warp=0.55):
-    """LaTeX -> alpha。结构（根号/分式/大括号/上下限）用手绘排版器，
-    字符交给 mathtext + 手写英文字体。整体再过一遍位移场。"""
+    """LaTeX -> alpha。
+
+    笔画模式下用 mathtext 排版（结构稳），但把笔画压细、并略缩一点，
+    让公式的线宽和手写正文接近，不至于一块粗一块细。
+    """
     import hw_formula
-    return hw_formula.render_formula(tex, size, rng, warp=warp)
+    import numpy as np
+    a = hw_formula.render_formula(tex, size, rng, warp=warp)
+    if not STROKE_MODE or a is None or getattr(a, 'size', 0) == 0:
+        return a
+    # 压细：gamma > 1 让边缘变淡变细；再整体缩到 0.94 让字号更接近手写
+    out = np.clip(np.clip(a, 0.0, 1.0) ** 1.75, 0.0, 1.0)
+    h, w = out.shape
+    nh, nw = max(2, int(h * 0.94)), max(2, int(w * 0.94))
+    import cv2
+    out = cv2.resize(out, (nw, nh), interpolation=cv2.INTER_AREA)
+    return out
 
 
 # ----------------------------- 逐字符渲染 -----------------------------
