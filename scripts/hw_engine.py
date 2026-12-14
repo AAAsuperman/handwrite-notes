@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """手写笔记引擎（字体轮廓 + 低频位移场路线）。
 
-为什么不用"骨架提取 + 逐笔重绘"：把字体笔画抽成中线再重画，字形必然走样，
-汉字会又丑又抖。**直接用字体轮廓渲染，再叠一个低频位移场**，
-字形完整、笔画清晰，"同字不同形"靠位移场实现 —— 这是看着最舒服的路线。
+当前默认使用字体轮廓与有界结构变化，优先保留清晰度。
+这不是对其他路线的限制：部件布局、原创异形字与逐笔书写可以独立实验，
+根据实际整页观感决定是否接入，不预先断言某条路线必然好或坏。
 
 核心规则（都是踩坑换来的）：
   1. 清晰第一：不加高斯模糊、不做逐字旋转插值。
@@ -325,8 +325,14 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
     cx = float(x)
     x0 = float(x)
     slope = rng.uniform(-0.002, 0.002) if jitter else 0
+    baseline_motion = 0.0
+    spacing_motion = 0.0
 
     for ch in text:
+        if jitter:
+            # Mean reversion creates rhythm without runaway line drift.
+            baseline_motion = 0.72 * baseline_motion + rng.uniform(-0.65, 0.65)
+            spacing_motion = 0.68 * spacing_motion + rng.uniform(-0.018, 0.018)
         if ch == ' ':
             cx += size * 0.17
             continue
@@ -378,7 +384,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
             py = int(y)
         yoff = (cx - x0) * slope + math.sin((cx - x0) / 180.0) * 0.65
         # int(uniform(-0.4, 0.4)) was always zero: allow real sub-line drift.
-        drift = rng.uniform(-1.1, 1.1) if jitter else 0
+        drift = baseline_motion if jitter else 0
         paste(page, a, cx + (rng.uniform(-0.6, 0.6) if jitter else 0),
               py + (yoff if jitter else 0) + drift, color, weight)
 
@@ -392,6 +398,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
                 cx += ink + size * 0.075 + rng.uniform(-0.35, 0.45)
         else:
             cx += size * 0.6 * char_gap
+        cx += size * spacing_motion
     return cx
 
 
@@ -594,7 +601,7 @@ class Handwriter:
                 a = cv2.resize(a, (self.maxw, max(2, int(a.shape[0] * s))),
                                interpolation=cv2.INTER_AREA)
             paste(page, a, self.ml + 6 + int(rng.uniform(-2, 2)),
-                  y + int(rng.uniform(-2, 2)), color=self.ink)
+                  y + int(rng.uniform(-2, 2)), color=self.ink, weight=self.weight)
             last_bottom = y + a.shape[0]
             y = last_bottom + int(26 * g) + rng.uniform(-0.8, 0.8)
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)

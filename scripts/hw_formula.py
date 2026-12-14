@@ -366,8 +366,10 @@ def _frac(num, den, size, rng):
     pad = size * 0.24
     gap = size * 0.17
     w = max(num.w, den.w) + pad * 2
-    asc = num.asc + gap + lw
-    desc = den.desc + gap + lw
+    # Both sides need full child heights, including subscripts/large operators.
+    # Otherwise a nested fraction advertises a smaller box than it draws.
+    asc = size * 0.30 + num.asc + num.desc + gap + lw * 0.5
+    desc = max(0, -size * 0.30 + den.asc + den.desc + gap + lw * 0.5)
     # 分子略偏左、分母略偏右（真人不会居中得那么准）
     ndx = rng.uniform(-0.10, 0.10) * pad
     ddx = rng.uniform(-0.10, 0.10) * pad
@@ -386,7 +388,7 @@ def _frac(num, den, size, rng):
         _poly(pts, lw, rng,
               profile=lambda u: 1 + 0.12 * np.exp(-((u - 0.0) / 0.10) ** 2)
               + 0.10 * np.exp(-((u - 1.0) / 0.12) ** 2))
-        num.draw(x + (w - num.w) / 2 + ndx, ry - gap - lw * 0.5)
+        num.draw(x + (w - num.w) / 2 + ndx, ry - gap - lw * 0.5 - num.desc)
         den.draw(x + (w - den.w) / 2 + ddx, ry + gap + lw * 0.5 + den.asc)
     return Box(w, asc, desc, draw)
 
@@ -485,20 +487,20 @@ def _bigop(op, sub, sup, size, rng, limits_below=True):
     s = size * 0.78
     gap = size * 0.10
     if limits_below:
-        w = max(op.w, (sub.w if sub else 0)) + size * 0.10
-        asc = op.asc + (gap + sup.asc + s * 0.1 if sup else 0)
-        desc = op.desc + (gap + sub.desc + s * 0.2 if sub else 0)
+        w = max(op.w, sub.w if sub else 0, sup.w if sup else 0) + size * 0.10
+        asc = op.asc + (gap + sup.asc + sup.desc if sup else 0)
+        desc = op.desc + (gap + sub.asc + sub.desc if sub else 0)
 
         def draw(x, y):
             op.draw(x + (w - op.w) / 2, y)
             if sup:
-                sup.draw(x + (w - sup.w) / 2, y - op.asc - gap - sup.asc)
+                sup.draw(x + (w - sup.w) / 2, y - op.asc - gap - sup.desc)
             if sub:
                 sub.draw(x + (w - sub.w) / 2, y + op.desc + gap + sub.asc)
     else:
         w = op.w + max(sub.w if sub else 0, sup.w if sup else 0) + size * 0.22
-        asc = max(op.asc, sup.asc + size * 0.10 if sup else 0)
-        desc = max(op.desc, sub.desc + size * 0.30 if sub else 0)
+        asc = max(op.asc, op.asc * 0.55 + sup.asc if sup else 0)
+        desc = max(op.desc, op.desc + size * 0.26 + sub.desc if sub else 0)
 
         def draw(x, y):
             op.draw(x, y)
@@ -513,7 +515,8 @@ def _bigop(op, sub, sup, size, rng, limits_below=True):
 # ----------------------------- 解析 -----------------------------
 _STRUCT = {'frac', 'sqrt', 'left', 'right', 'sum', 'lim', 'prod', 'int',
            'quad', 'qquad', 'widetilde', 'overline'}
-_WRAP = {'mathrm', 'text', 'mathbf', 'mathit', 'operatorname', 'mathsf'}
+_WRAP = {'mathrm', 'text', 'mathbf', 'mathit', 'operatorname', 'mathsf',
+         'bar', 'hat', 'widehat', 'vec', 'dot', 'ddot', 'tilde', 'widetilde', 'overline'}
 _SINGLE_TOKEN_WRAP = {'mathrm', 'mathbf', 'mathit', 'mathsf'}
 
 
