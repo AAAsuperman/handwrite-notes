@@ -226,6 +226,44 @@ def _row_to_lines(row: str) -> list:
     return ["".join(segs)] if segs else []
 
 
+def _format_markdown_tables(text: str) -> str:
+    """把 Markdown 表格转成按列对齐的纯文本行；分隔行（|---|）丢弃。"""
+    lines = text.split("\n")
+    out = []
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if s.startswith("|") and s.count("|") >= 2 and s.endswith("|"):
+            block = []
+            while i < len(lines) and lines[i].strip().startswith("|") and lines[i].strip().count("|") >= 2:
+                block.append(lines[i].strip())
+                i += 1
+            rows = []
+            for b in block:
+                cells = [c.strip() for c in b.strip("|").split("|")]
+                if cells and all(_re.fullmatch(r":?-{2,}:?", c) for c in cells if c.strip()) and any(c.strip() for c in cells):
+                    continue            # |---| 分隔行
+                rows.append(cells)
+            if not rows:
+                continue
+
+            def _dw(t):
+                return sum(2 if ord(ch) > 0x2E7F else 1 for ch in t)
+
+            ncol = max(len(r) for r in rows)
+            widths = [0] * ncol
+            for r in rows:
+                for j, c in enumerate(r):
+                    widths[j] = max(widths[j], _dw(c))
+            for r in rows:
+                r = r + [""] * (ncol - len(r))
+                out.append("  |  ".join(c for c in r).rstrip())
+            continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
+
+
 def _normalize_tex_blocks(text: str) -> str:
     """把 \[ \] / \( \) 统一成 $...$，并把 aligned 拆成多行公式。"""
     def repl_display(m):
@@ -282,6 +320,7 @@ def parse_text(text, *, source_spans=None):
 
     连续的多行公式环境（\\begin...\\end 或含 & \\ 的行）会合并成一个公式块。
     """
+    text = _format_markdown_tables(text)
     text = _paste_math(_normalize_tex_blocks(he.normalize_overline(text)))
     raw_lines = text.split("\n")
     lines = []
@@ -488,7 +527,7 @@ class App:
         self.preview_folder = tempfile.TemporaryDirectory(prefix='handwrite-preview-')
         self.font_paths = {label.split('（')[0]: Path(_font_dir(), file) for label, file in FONTS}
 
-        root.title('手迹工坊  2.4.2')
+        root.title('手迹工坊  2.4.3')
         root.geometry(f'{min(1320, root.winfo_screenwidth() - 48)}x{min(830, root.winfo_screenheight() - 105)}')
         root.minsize(990, 620)
         root.configure(bg=C_BG)
