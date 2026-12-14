@@ -10,8 +10,8 @@ def preview(directory):
     for name, font in [('行书', 'XinYeNianTi.ttf'), ('清秀', 'QingYeHand.ttf'),
                        ('圆润', 'HuaYangHand.ttf')]:
         writer = Handwriter(page_w=1100, margin_l=65, margin_r=65,
-                            seed=42, wrap_chars=24, font_scale=0.88,
-                            line_gap=0.84, char_gap=1.04, weight=-1,
+                            seed=42, wrap_chars=19, font_scale=0.92,
+                            line_gap=0.76, char_gap=1.04, weight=0,
                             paper=(255, 255, 255),
                             cjk_font=str(Path(FONT_CJK).parent / font))
         writer.add('h', '一、分光计与角度测量')

@@ -228,11 +228,11 @@ def paste(page, a, px, py, color=INK, weight=0):
 
 
 # ----------------------------- 公式 -----------------------------
-def formula_alpha(tex, size, rng, warp=0.55):
+def formula_alpha(tex, size, rng, warp=0.55, *, font_path=None):
     """LaTeX -> alpha。结构（根号/分式/大括号/上下限）用手绘排版器，
     字符交给 mathtext + 手写英文字体。整体再过一遍位移场。"""
     import hw_formula
-    return hw_formula.render_formula(tex, size, rng, warp=warp)
+    return hw_formula.render_formula(tex, size, rng, warp=warp, font_path=font_path)
 
 
 # ----------------------------- 逐字符渲染 -----------------------------
@@ -321,7 +321,7 @@ def _pick_font(ch, path):
 
 
 def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True):
-    """逐字符渲染一行文字，返回结束 x。y 为基线。"""
+    """逐字符渲染一行文字，返回结束 x。y 为字框顶参考线。"""
     cx = float(x)
     x0 = float(x)
     slope = rng.uniform(-0.002, 0.002) if jitter else 0
@@ -410,7 +410,7 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.37, font_pat
         if not part:
             continue
         if i % 2 == 1:
-            a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng, warp=0.55 if jitter else 0)
+            a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng, warp=0.55 if jitter else 0, font_path=font_path)
             paste(page, a, int(cx), int(y + size * 0.30 - a.shape[0] * 0.55), color, weight)
             cx += a.shape[1] + size * 0.14
         else:
@@ -448,6 +448,14 @@ def wrap(text, n):
             cur += unit
     if cur:
         out.append(cur)
+    # Balance a tiny Chinese tail instead of leaving one character alone.
+    # Restrict this to prose so mathematical/number units stay untouched.
+    if len(out) >= 2 and len(out[-1]) <= 2 and len(out[-2]) >= 8:
+        import unicodedata
+        tail = out[-2] + out[-1]
+        if all(_is_han(ch) or unicodedata.category(ch).startswith('P') for ch in tail):
+            middle = (len(tail) + 1) // 2
+            out[-2:] = [tail[:middle], tail[middle:]]
     return out
 
 
@@ -520,17 +528,17 @@ class Handwriter:
         g = self.line_gap
         for kind, text, span in plan:
             if kind == 'f':
-                a = _at_source(span, formula_alpha, text, self.fs['f'], random.Random(1), warp=0)
+                a = _at_source(span, formula_alpha, text, self.fs['f'], random.Random(1), warp=0, font_path=self.cjk_font)
                 height = a.shape[0]
                 if a.shape[1] > self.maxw:
                     height = max(2, int(height * self.maxw / a.shape[1]))
                 yield height + math.ceil(28 * g) + 3
             elif kind == 'h':
-                yield math.ceil(self.fs[kind] + 54 * g + 6)
+                yield math.ceil(0.82 * self.fs[kind] + 54 * g + 6)
             elif kind == 'gap':
                 yield math.ceil((self.LH['gap'] + 28) * g)
             else:
-                yield math.ceil(1.06 * self.fs[kind] + 50 * g + 2)
+                yield math.ceil(0.82 * self.fs[kind] + 50 * g + 2)
 
     def page_plans(self, page_height):
         """Keep an entire paragraph line or display formula on the same page."""
@@ -573,15 +581,15 @@ class Handwriter:
             y = max(y, last_bottom + int((16 if kind in ('t', 'm', 'h') else 28) * g))
             if kind == 'h':
                 y += int(26 * g)
-                draw_line(page, self.ml + rng.uniform(-2, 2), y + self.fs['h'] * 0.8,
+                draw_line(page, self.ml + rng.uniform(-2, 2), y,
                           text, self.fs['h'], rng, color=self.ink,
                           font_path=self.cjk_font, char_gap=self.char_gap,
                           weight=self.weight, jitter=self.jitter)
-                last_bottom = y + self.fs['h'] + 4
+                last_bottom = y + self.fs['h'] * 0.82 + 4
                 y = last_bottom + int(26 * g)
                 continue
             if kind in ('t', 'm'):
-                base = y + self.fs[kind] * 0.86 + rng.uniform(-0.6, 0.6)
+                base = y + rng.uniform(-0.6, 0.6)
                 x = self.ml + rng.uniform(-1.5, 1.5)
                 if kind == 't':
                     draw_line(page, x, base, text, self.fs['t'], rng, color=self.ink,
@@ -591,11 +599,11 @@ class Handwriter:
                     _at_source(span, draw_mixed, page, x, base, text, rng, self.fs['m'], color=self.ink,
                                font_path=self.cjk_font, char_gap=self.char_gap,
                           weight=self.weight, jitter=self.jitter)
-                last_bottom = base + self.fs[kind] * 0.20
+                last_bottom = base + self.fs[kind] * 0.82
                 y = last_bottom + int(50 * g) + rng.uniform(-0.8, 0.8)
                 continue
             # 整行公式
-            a = _at_source(span, formula_alpha, text, self.fs['f'], rng, warp=0.55 if self.jitter else 0)
+            a = _at_source(span, formula_alpha, text, self.fs['f'], rng, warp=0.55 if self.jitter else 0, font_path=self.cjk_font)
             if a.shape[1] > self.maxw:
                 s = self.maxw / a.shape[1]
                 a = cv2.resize(a, (self.maxw, max(2, int(a.shape[0] * s))),

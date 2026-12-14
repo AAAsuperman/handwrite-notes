@@ -29,6 +29,53 @@ LW_K = 0.215                # 线宽 = size * LW_K（size=21 -> 4.5px，和字�
 
 _PARSER = None
 _ATOM_CACHE = {}
+_FORMULA_FONT = ContextVar('_FORMULA_FONT', default=None)
+
+
+def _font_atom(text, size):
+    """Typeset simple math with the selected writer's actual glyphs.
+
+    Font baseline metrics keep descenders and small subscripts attached.
+    Missing mathematical glyphs use the existing handwriting fonts, never a
+    silent blank square. Returns None if mathtext must handle the fragment.
+    """
+    selected = _FORMULA_FONT.get()
+    if selected is None:
+        return None
+    px = size * DPI / 72.0
+    boxes = []
+    for ch in text:
+        if ch.isspace():
+            boxes.append(_space(px * 0.18))
+            continue
+        path = next((p for p in (selected, he.FONT_CJK, he.FONT_MATH)
+                     if he._cmap(p) is None or ord(ch) in he._cmap(p)), None)
+        if path is None:
+            return None
+        font = he._font(px, path)
+        # Handwriting fonts reserve very different em-box margins. Match ink
+        # heights rather than assuming equal point sizes look equally large.
+        reference, target = ('x', 0.64) if ch.isascii() and ch.islower() else ('H', 0.74)
+        if ch.isdigit():
+            reference, target = '0', 0.68
+        elif ch in '∑∏∫':
+            reference, target = ch, 0.95
+        elif he._is_han(ch):
+            reference, target = '国', 0.90
+        elif not ch.isascii():
+            reference, target = 'θ', 0.70
+        _, ref_top, _, ref_bottom = font.getbbox(reference, anchor='ls')
+        scale = min(1.7, max(0.8, px * target / max(1, ref_bottom-ref_top)))
+        glyph_px = px * scale
+        a = he.char_alpha(ch, glyph_px, random.Random(1), path=path, jitter=False)
+        font = he._font(glyph_px, path)
+        left, top, right, bottom = font.getbbox(ch, anchor='ls')
+        # char_alpha crops the ink with a two-pixel antialiasing border.
+        asc = max(0.0, -top + 2)
+        desc = max(0.0, a.shape[0] - asc)
+        boxes.append(Box(a.shape[1], asc, desc,
+                         lambda x, y, a=a, asc=asc: _blit_atom(a, x, y-asc)))
+    return _hbox(boxes, size, gap=px * 0.035)
 
 
 def _parser():
@@ -184,6 +231,9 @@ def _cjk_atom(frag, size):
     """希腊字母/箭头 -> 用新叶念体字形（和正文同一套笔形），避免回退到印刷体。"""
     ch = _GREEK[frag.strip()]
     px = size * DPI / 72.0                      # mathtext 字号 pt -> 像素
+    selected = _font_atom(ch, size)
+    if selected is not None:
+        return selected
     a = he.char_alpha(ch, px, random.Random(1), jitter=False)
     # 新叶念体的大写希腊字母/求和号偏宽，和 Kalam 数字放一起会顶到旁边 -> 横向收窄
     if ch in 'ΦΨΩΣΔΠΛΘΓ':
@@ -222,7 +272,7 @@ def _atom_plain(frag, size):
     复制粘贴常带进 \\^{} \\{^ 之类断裂残骸，mathtext 会抛 ParseFatalException
     让整张图渲染失败。这里退化为逐字符渲染，保证「能写出来」优先于「结构完美」。
     """
-    key = ('plain', frag, round(size, 2))
+    key = ('plain', _FORMULA_FONT.get(), frag, round(size, 2))
     if key in _ATOM_CACHE:
         return _ATOM_CACHE[key]
     import re as _re
@@ -232,6 +282,10 @@ def _atom_plain(frag, size):
     visible = _re.sub(r'\\[a-zA-Z]+', '', frag)
     visible = visible.replace('\\', '').replace('{', '').replace('}', '')
     visible = visible.replace('$', '').replace('&', '')
+    hand = _font_atom(visible, size)
+    if hand is not None:
+        _ATOM_CACHE[key] = hand
+        return hand
     boxes = []
     for ch in visible:
         if ch in ' \t\n':
@@ -261,9 +315,22 @@ _CJK_ANY = re.compile(r'[\u2e80-\u9fff\u3000-\u303f\uff00-\uffef]')
 
 def _atom(frag, size):
     """一段不含结构的字符 -> Box（用 mathtext + 手写英文字体）。"""
-    key = (frag, round(size, 2))
+    key = (_FORMULA_FONT.get(), frag, round(size, 2))
     if key in _ATOM_CACHE:
         return _ATOM_CACHE[key]
+    hand_text = {'\\sum': '∑', '\\prod': '∏', '\\int': '∫',
+                 '\\infty': '∞', '\\sin': 'sin', '\\cos': 'cos',
+                 '\\tan': 'tan', '\\log': 'log', '\\ln': 'ln'}.get(frag.strip())
+    if hand_text is None and re.fullmatch(r'[A-Za-z0-9.,:;()\[\]|]+', frag):
+        hand_text = frag
+    roman = re.fullmatch(r'\\mathrm\{([A-Za-z0-9 ]+)\}', frag.strip())
+    if roman:
+        hand_text = roman.group(1)
+    if hand_text is not None:
+        hand = _font_atom(hand_text, size)
+        if hand is not None:
+            _ATOM_CACHE[key] = hand
+            return hand
     if frag.strip() in _GREEK:
         b = _cjk_atom(frag, size)
         _ATOM_CACHE[key] = b
@@ -808,7 +875,16 @@ def _downgrade(tex):
 
 
 # ----------------------------- 入口 -----------------------------
-def render_formula(tex, size, rng, warp=0.55):
+def render_formula(tex, size, rng, warp=0.55, *, font_path=None):
+    """Render within a per-call font context; caches include the font path."""
+    token = _FORMULA_FONT.set(str(font_path) if font_path is not None else None)
+    try:
+        return _render_formula(tex, size, rng, warp)
+    finally:
+        _FORMULA_FONT.reset(token)
+
+
+def _render_formula(tex, size, rng, warp=0.55):
     """LaTeX（可带 $...$）-> alpha 图。"""
     body = tex.strip()
     if body.startswith('$'):
