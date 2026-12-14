@@ -317,7 +317,43 @@ def _warp_alpha(a, rng, amp=2.6):
     return np.clip(out, 0.0, 1.0)
 
 
-def _mathtext_alpha(tex, size):
+_MATH_SIZE_CACHE = {}
+
+
+def _text_glyph_h(ch: str, size: float, font_path: str = None) -> float:
+    """汉字字体里某个字的实际墨高（px）。"""
+    try:
+        f = ImageFont.truetype(font_path or FONT_CJK, max(8, int(round(size))))
+        x0, y0, x1, y1 = f.getbbox(ch)
+        return float(y1 - y0)
+    except Exception:
+        return size * 0.88
+
+
+def _match_math_size(size: float, font_path: str = None) -> float:
+    """返回让 mathtext 里的 X 和汉字 X 视觉等高的字号。"""
+    key = (round(size, 1), font_path or FONT_CJK)
+    if key in _MATH_SIZE_CACHE:
+        return _MATH_SIZE_CACHE[key]
+    want = _text_glyph_h('X', size, font_path)       # 汉字字体里 X 的高度
+    probe = size
+    got = 0.0
+    try:
+        a = _mathtext_alpha('$X$', probe, _no_warp=True)
+        if a is not None:
+            got = float(a.shape[0])
+    except Exception:
+        got = 0.0
+    if got <= 0:
+        factor = 1.0
+    else:
+        factor = want / got
+    factor = max(0.55, min(1.9, factor))
+    _MATH_SIZE_CACHE[key] = size * factor
+    return _MATH_SIZE_CACHE[key]
+
+
+def _mathtext_alpha(tex, size, _no_warp=False):
     """用 matplotlib mathtext 官方排版渲染公式，返回 alpha（位置不会错乱）。"""
     import numpy as np
     from matplotlib.mathtext import MathTextParser
@@ -333,6 +369,8 @@ def _mathtext_alpha(tex, size):
     except Exception:
         return None
     a = np.asarray(image, dtype=np.float32) / 255.0
+    if _no_warp:
+        a = a.astype(np.float32)
     if a.size == 0 or a.max() < 0.02:
         return None
     ys, xs = np.nonzero(a > 0.06)
@@ -436,7 +474,8 @@ def formula_alpha(tex, size, rng, warp=0.55):
             tex = _frac_to_inline(tex)
         except Exception:
             pass
-    a = _mathtext_alpha(tex, size * (1.06 if STROKE_MODE else 1.0))
+    size = _match_math_size(size * (1.06 if STROKE_MODE else 1.0))
+    a = _mathtext_alpha(tex, size)
     if a is None:
         # TeX 解析失败（命令不支持等）：退回逐字符渲染，保证有输出
         import hw_formula
@@ -615,7 +654,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
     return cx
 
 
-def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.88, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True):
+def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=1.18, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True):
     """行内混排：$...$ 走公式排版，其余逐字符手写。"""
     parts = text.split('$')
     cx = float(x)
@@ -624,6 +663,8 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.88, font_pat
             continue
         if i % 2 == 1:
             a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng, warp=0.55 if jitter else 0)
+            # 行内公式单独看偏细，和汉字的笔画厚度差太多 —— 加粗一点再贴
+            a = np.clip(np.asarray(a, dtype=np.float32), 0.0, 1.0) ** 0.72
             paste(page, a, int(cx), int(y + size * 0.30 - a.shape[0] * 0.55), color, weight)
             cx += a.shape[1] + size * 0.14
         else:
@@ -667,6 +708,42 @@ def _split_tex(tex: str, max_chars: int):
     if cur:
         lines.append(cur)
     return ['$' + x + '$' for x in lines]
+
+
+def _wrap_mixed(text: str, limit: int):
+    """混排行折行：文字可以逐字断，公式整体不拆。"""
+    parts = text.split('$')
+    units = []          # (宽度, 片段)
+    for i, part in enumerate(parts):
+        if not part:
+            continue
+        if i % 2 == 1:
+            # 公式：整体一个单位，宽度按字符数估（mathtext 约 0.45 个汉字宽）
+            units.append((max(1.0, len(part) * 0.45), '$' + part + '$'))
+        else:
+            for ch in part:
+                units.append((1.0, ch))
+
+    lines, cur, cur_w = [], '', 0.0
+    for w, seg in units:
+        if cur and cur_w + w > limit:
+            lines.append(cur)
+            cur, cur_w = '', 0.0
+            if seg == ' ':
+                continue
+        cur += seg
+        cur_w += w
+    if cur.strip():
+        lines.append(cur)
+    # 行首不能是标点：并回上一行
+    fixed = []
+    for ln in lines:
+        if fixed and ln[:1] in '。，、！？：；）】》”':
+            fixed[-1] += ln[0]
+            ln = ln[1:]
+        if ln.strip():
+            fixed.append(ln)
+    return fixed
 
 
 def wrap(text, n):
@@ -723,7 +800,7 @@ class Handwriter:
       'gap' 空行
     """
 
-    FS = {'h': 56, 't': 54, 'm': 54, 'f': 46}   # f 是整行公式，和正文接近（原来 21 太小）
+    FS = {'h': 56, 't': 54, 'm': 54, 'f': 54}   # f 也是 54，真实字号由 _match_math_size 按实测比例换
     LH = {'h': 76, 't': 88, 'm': 88, 'f': 70, 'gap': 40}
 
     def __init__(self, page_w=1650, margin_l=120, margin_r=100, seed=21,
@@ -770,7 +847,7 @@ class Handwriter:
         for (kind, text), span in zip(self.lines, self.source_spans):
             if kind == 'f':
                 # 太长就折行，别整行缩小
-                max_chars = max(16, int(self.wrap_chars * 0.95))
+                max_chars = max(24, int(self.wrap_chars * 1.9))
                 for chunk in _split_tex(text, max_chars):
                     plan.append(('f', chunk, span))
             elif kind in ('gap', 'h'):
@@ -778,8 +855,10 @@ class Handwriter:
             elif kind == 't':
                 for seg in wrap(text, self.wrap_chars):
                     plan.append(('t', seg, span))
+            elif kind == 'm':
+                for seg in _wrap_mixed(text, self.wrap_chars):
+                    plan.append(('m', seg, span))
             else:
-                # 混排行不自动折行（公式片段不能拆），超宽由渲染时缩放兜底
                 plan.append((kind, text, span))
         return plan
 
