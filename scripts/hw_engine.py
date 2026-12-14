@@ -290,6 +290,33 @@ def _sanitize_tex(tex: str) -> str:
     return t
 
 
+def _warp_alpha(a, rng, amp=2.6):
+    """给公式 alpha 加低频位移 + 微旋转 + 微缩放（人写同一式子不会完全重合）。"""
+    import numpy as np
+    import cv2
+    h, w = a.shape
+    if h < 6 or w < 6:
+        return a
+    # 传进来的是 random.Random，这里另开一个 numpy 生成器
+    rng = np.random.default_rng(int(rng.random() * 2_000_000_000))
+    # 低频位移场
+    gh, gw = max(2, h // 28), max(2, w // 28)
+    fy = rng.normal(0.0, amp, size=(gh + 1, gw + 1)).astype(np.float32)
+    fx = rng.normal(0.0, amp, size=(gh + 1, gw + 1)).astype(np.float32)
+    fy = cv2.resize(fy, (w, h), interpolation=cv2.INTER_CUBIC)
+    fx = cv2.resize(fx, (w, h), interpolation=cv2.INTER_CUBIC)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    out = cv2.remap(a.astype(np.float32), xx + fx, yy + fy, cv2.INTER_LINEAR,
+                    borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    # 微旋转 + 微缩放
+    ang = rng.uniform(-1.1, 1.1)
+    sc = rng.uniform(0.985, 1.015)
+    M = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), ang, sc)
+    out = cv2.warpAffine(out, M, (w, h), flags=cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    return np.clip(out, 0.0, 1.0)
+
+
 def _mathtext_alpha(tex, size):
     """用 matplotlib mathtext 官方排版渲染公式，返回 alpha（位置不会错乱）。"""
     import numpy as np
@@ -422,7 +449,8 @@ def formula_alpha(tex, size, rng, warp=0.55):
         a = cv2.resize(a, (max(2, int(a.shape[1] * scale)), max(2, int(cap))),
                        interpolation=cv2.INTER_AREA)
     if not STROKE_MODE:
-        return a
+        return _warp_alpha(a, rng, amp=1.8)
+    a = _warp_alpha(a, rng, amp=2.4)
     out = np.clip(np.clip(a, 0.0, 1.0) ** 1.75, 0.0, 1.0)
     h, w = out.shape
     return cv2.resize(out, (max(2, int(w * 0.94)), max(2, int(h * 0.94))),
