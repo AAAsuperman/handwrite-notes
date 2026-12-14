@@ -9,6 +9,13 @@ import hw_formula as hf
 
 
 class FormulaLayoutTests(unittest.TestCase):
+    def test_common_operators_take_pen_path_without_changing_tokens(self):
+        with patch.object(hf, '_pen_symbol', wraps=hf._pen_symbol) as symbol:
+            hf._parse_seq(r'x+x-x=2\times x\approx y\leq z\geq t\to u',
+                          0, 21, random.Random(1))
+        self.assertEqual([call.args[0] for call in symbol.call_args_list],
+                         ['+', '-', '=', r'\times', r'\approx', r'\leq', r'\geq', r'\to'])
+
     def test_operator_limits_fit_declared_box(self):
         for below in (True, False):
             positions = {}
@@ -39,5 +46,6 @@ class FormulaLayoutTests(unittest.TestCase):
             hf._parse_seq(r'\frac{\bar{x}}{n-1}+z', 0, 21, random.Random(1))
         fragments = [call.args[0] for call in atom.call_args_list]
         self.assertIn(r'\bar{x}', fragments)
-        self.assertIn('n-1', fragments)
-        self.assertIn('+z', fragments)
+        self.assertIn('n', fragments)
+        self.assertIn('1', fragments)
+        self.assertIn('z', fragments)

@@ -311,6 +311,52 @@ def _space(w):
     return Box(w, 0, 0, lambda x, y: None)
 
 
+def _pen_symbol(symbol, size, rng):
+    """Draw common operators as a few confident pen movements.
+
+    Small endpoint and lean differences replace pixel-scale displacement.
+    Geometry and symbol identity stay fixed; this is not font substitution.
+    """
+    scale = size * DPI / 72
+    width, height = scale * 0.64, scale * 0.44
+    lean = rng.uniform(-0.035, 0.035)
+    rise = rng.uniform(-0.025, 0.025)
+    def draw(x, y):
+        def stroke(points):
+            points = np.asarray(points, np.float32)
+            u, v = points[:, 0], points[:, 1]
+            pts = np.stack([x + (u + lean*v)*width,
+                            y - scale*0.28 + (v + rise*u)*height], axis=1)
+            _poly(pts, scale*0.065, rng,
+                  profile=lambda t: 0.86 + 0.14*np.sin(np.pi*t))
+        if symbol in ('=', r'\approx', r'\leq', r'\geq'):
+            if symbol == r'\approx':
+                t = np.linspace(0, 1, 24)
+                for level in (-0.27, 0.27):
+                    stroke(np.stack([t, level + 0.12*np.sin(t*np.pi*2)], 1))
+            elif symbol == '=':
+                stroke([(0,-0.27),(1,-0.27)])
+                stroke([(0,0.27),(1,0.27)])
+            else:
+                path = [(1,-0.55),(0,-0.05),(1,0.4)]
+                if symbol == r'\geq':
+                    path = [(1-u,v) for u,v in path]
+                stroke(path)
+                stroke([(0,0.72),(1,0.72)])
+        elif symbol in ('+', '-', r'\times'):
+            if symbol == r'\times':
+                stroke([(0,-0.5),(1,0.5)])
+                stroke([(0,0.5),(1,-0.5)])
+            else:
+                stroke([(0,0),(1,0)])
+                if symbol == '+':
+                    stroke([(0.5,-0.65),(0.5,0.65)])
+        elif symbol == r'\to':
+            stroke([(0,0),(1,0)])
+            stroke([(0.68,-0.4),(1,0),(0.68,0.4)])
+    return Box(width + scale*0.12, scale*0.65, scale*0.12, draw)
+
+
 def _hbox(items, size, rng=None, gap=None):
     """横向拼接，基线对齐。items: [(Box, sub, sup)] 或 Box"""
     if gap is None:
@@ -573,6 +619,11 @@ def _parse_seq(s, i, size, rng, stop=None):
                 else:
                     raise FormulaSyntaxError(f'命令 {s[i:j]} 缺少 {{内容}}。')
                 continue
+            if name in ('times', 'approx', 'leq', 'geq', 'to'):
+                flush()
+                items.append([_pen_symbol('\\' + name, size, rng), None, None])
+                i = j
+                continue
             if name == 'frac':
                 flush()
                 num, i = _group(s, j, size * 0.82, rng)
@@ -623,6 +674,11 @@ def _parse_seq(s, i, size, rng, stop=None):
             # 后面必须补一个空格，否则 \leq X 会被拼成 \leqX 报 Unknown symbol
             frag.append(s[i:j] + ' ')
             i = j
+            continue
+        if ch in '=+-':
+            flush()
+            items.append([_pen_symbol(ch, size, rng), None, None])
+            i += 1
             continue
         if ch in '_^':
             flush()
@@ -784,5 +840,7 @@ def render_formula(tex, size, rng, warp=0.55):
         xs = np.nonzero(m.any(0))[0]
         a = a[max(0, ys.min() - 2):ys.max() + 3, max(0, xs.min() - 2):xs.max() + 3]
     if warp:
-        a = he.warp_alpha(a, rng, warp)
+        # Structural pen paths already vary. Fine raster warping made clean
+        # lines and small superscripts visibly tremble.
+        a = he.warp_alpha(a, rng, min(warp * 0.15, 0.10))
     return np.clip(a * rng.uniform(0.95, 1.0), 0, 1)
