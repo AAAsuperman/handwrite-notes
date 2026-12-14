@@ -403,16 +403,21 @@ def pen_polygon(pts: Sequence[Sequence[float]], width: float, pen: Pen,
 # ---------------------------------------------------------------- 成图
 
 def stroke_radii(n: int, width: float, pen: Pen, rng: np.random.Generator) -> list[float]:
-    """沿笔画的半径序列：起笔收、中段满、收笔出锋。"""
-    out = []
-    for i in range(n):
-        t = i / max(1, n - 1)
-        head = min(1.0, 0.45 + t * 4.0)                       # 起笔渐粗
-        tail = 1.0 - max(0.0, (t - 0.80)) * 2.2 * pen.taper_end  # 收笔渐细
-        r = width * 0.5 * max(pen.min_scale, head * max(0.15, tail))
-        r *= 0.95 + rng.random() * 0.1
-        out.append(r)
-    return out
+    """沿笔画的半径序列：起笔略收、中段满、收笔出锋。
+
+    粗细必须"平滑变化"——逐点随机会让同一页里笔画一粗一细，肉眼很跳。
+    这里的波动是低频正弦（整笔一个周期），幅度只有 ±3%。
+    """
+    if n <= 1:
+        return [width * 0.5]
+    t = np.linspace(0.0, 1.0, n)
+    head = np.clip(0.72 + t * 3.0, 0.0, 1.0)
+    tail = np.clip(1.0 - np.maximum(0.0, t - 0.86) * 3.2, 0.35, 1.0)
+    phase = rng.uniform(0.0, 6.283)
+    freq = rng.uniform(0.6, 1.2)
+    smooth = 1.0 + 0.03 * np.sin(t * freq * 6.283 + phase)
+    radius = width * 0.5 * head * tail * smooth
+    return [float(r) for r in radius]
 
 
 def stamp_stroke(canvas: np.ndarray, pts_px: Sequence[Sequence[float]],
@@ -429,7 +434,7 @@ def stamp_stroke(canvas: np.ndarray, pts_px: Sequence[Sequence[float]],
         for j in range(steps + 1):
             t = j / steps
             cv2.circle(canvas, (int(x0 + (x1 - x0) * t), int(y0 + (y1 - y0) * t)),
-                       max(1, int(round(r0 + (r1 - r0) * t))), 1.0, -1, lineType=cv2.LINE_AA)
+                       max(2, int(round(r0 + (r1 - r0) * t))), 1.0, -1, lineType=cv2.LINE_AA)
 
 
 def render_char(ch: str, size_px: float, origin_xy: tuple[float, float],
