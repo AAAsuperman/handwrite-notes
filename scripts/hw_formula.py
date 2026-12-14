@@ -29,6 +29,53 @@ LW_K = 0.215                # 线宽 = size * LW_K（size=21 -> 4.5px，和字�
 
 _PARSER = None
 _ATOM_CACHE = {}
+_FORMULA_FONT = ContextVar('_FORMULA_FONT', default=None)
+
+
+def _font_atom(text, size):
+    """Typeset simple math with the selected writer's actual glyphs.
+
+    Font baseline metrics keep descenders and small subscripts attached.
+    Missing mathematical glyphs use the existing handwriting fonts, never a
+    silent blank square. Returns None if mathtext must handle the fragment.
+    """
+    selected = _FORMULA_FONT.get()
+    if selected is None:
+        return None
+    px = size * DPI / 72.0
+    boxes = []
+    for ch in text:
+        if ch.isspace():
+            boxes.append(_space(px * 0.18))
+            continue
+        path = next((p for p in (selected, he.FONT_CJK, he.FONT_MATH)
+                     if he._cmap(p) is None or ord(ch) in he._cmap(p)), None)
+        if path is None:
+            return None
+        font = he._font(px, path)
+        # Handwriting fonts reserve very different em-box margins. Match ink
+        # heights rather than assuming equal point sizes look equally large.
+        reference, target = ('x', 0.64) if ch.isascii() and ch.islower() else ('H', 0.74)
+        if ch.isdigit():
+            reference, target = '0', 0.68
+        elif ch in '∑∏∫':
+            reference, target = ch, 0.95
+        elif he._is_han(ch):
+            reference, target = '国', 0.90
+        elif not ch.isascii():
+            reference, target = 'θ', 0.70
+        _, ref_top, _, ref_bottom = font.getbbox(reference, anchor='ls')
+        scale = min(1.7, max(0.8, px * target / max(1, ref_bottom-ref_top)))
+        glyph_px = px * scale
+        a = he.char_alpha(ch, glyph_px, random.Random(1), path=path, jitter=False)
+        font = he._font(glyph_px, path)
+        left, top, right, bottom = font.getbbox(ch, anchor='ls')
+        # char_alpha crops the ink with a two-pixel antialiasing border.
+        asc = max(0.0, -top + 2)
+        desc = max(0.0, a.shape[0] - asc)
+        boxes.append(Box(a.shape[1], asc, desc,
+                         lambda x, y, a=a, asc=asc: _blit_atom(a, x, y-asc)))
+    return _hbox(boxes, size, gap=px * 0.035)
 
 
 def _parser():
@@ -78,24 +125,26 @@ _DRAW_VARIATION = ContextVar('_DRAW_VARIATION', default=None)
 def _vary_atom_mask(a, rng):
     """Vary separated ink spans without changing layout or baseline.
 
-    Connected/touching glyphs remain together. Narrow marks are left intact.
+    Connected/touching glyphs remain together. Narrow marks vary in pressure.
     No stroke extraction, rotation, or changes to the mathematical tokens.
     """
-    if rng is None or min(a.shape) < 8:
+    if rng is None:
         return a
     out = a.copy()
     occupied = np.any(a > 0.03, axis=0)
     edges = np.flatnonzero(np.diff(np.r_[False, occupied, False]))
     for left, right in zip(edges[::2], edges[1::2]):
-        if right - left < 8:
-            continue
         tile = a[:, left:right]
         rows = np.flatnonzero(np.any(tile > 0.03, axis=1))
-        if len(rows) < 8:
+        if not len(rows):
             continue
         top, bottom = int(rows[0]), int(rows[-1]) + 1
-        out[top:bottom, left:right] = he._natural_han_alpha(
-            tile[top:bottom], rng)
+        glyph = tile[top:bottom]
+        if min(glyph.shape) < 8:
+            out[top:bottom, left:right] = he._natural_mark_alpha(glyph, rng)
+        else:
+            # Math anchors stay fixed; use less variation than body text.
+            out[top:bottom, left:right] = he._natural_han_alpha(glyph, rng, strength=0.55)
     return out
 
 
@@ -180,9 +229,13 @@ _GREEK = {
 
 def _cjk_atom(frag, size):
     """希腊字母/箭头 -> 用新叶念体字形（和正文同一套笔形），避免回退到印刷体。"""
-    ch = _GREEK[frag.strip()]
+    ch = _GREEK.get(frag.strip(), frag.strip())
     px = size * DPI / 72.0                      # mathtext 字号 pt -> 像素
-    a = he.char_alpha(ch, px, random.Random(1), jitter=False)
+    # The selected font's Greek glyph may be a formal upright symbol even when
+    # its Han glyphs look handwritten. Keep the proven writer glyph here.
+    # Greek ink needs the same visual x-height as adjacent handwritten digits.
+    glyph_px = px * (1.28 if ch in 'θφϕαβγδπσμω' else 1.0)
+    a = he.char_alpha(ch, glyph_px, random.Random(1), jitter=False)
     # 新叶念体的大写希腊字母/求和号偏宽，和 Kalam 数字放一起会顶到旁边 -> 横向收窄
     if ch in 'ΦΨΩΣΔΠΛΘΓ':
         a = cv2.resize(a, (max(2, int(a.shape[1] * 0.80)),
@@ -220,7 +273,7 @@ def _atom_plain(frag, size):
     复制粘贴常带进 \\^{} \\{^ 之类断裂残骸，mathtext 会抛 ParseFatalException
     让整张图渲染失败。这里退化为逐字符渲染，保证「能写出来」优先于「结构完美」。
     """
-    key = ('plain', frag, round(size, 2))
+    key = ('plain', _FORMULA_FONT.get(), frag, round(size, 2))
     if key in _ATOM_CACHE:
         return _ATOM_CACHE[key]
     import re as _re
@@ -230,6 +283,10 @@ def _atom_plain(frag, size):
     visible = _re.sub(r'\\[a-zA-Z]+', '', frag)
     visible = visible.replace('\\', '').replace('{', '').replace('}', '')
     visible = visible.replace('$', '').replace('&', '')
+    hand = _font_atom(visible, size)
+    if hand is not None:
+        _ATOM_CACHE[key] = hand
+        return hand
     boxes = []
     for ch in visible:
         if ch in ' \t\n':
@@ -259,10 +316,23 @@ _CJK_ANY = re.compile(r'[\u2e80-\u9fff\u3000-\u303f\uff00-\uffef]')
 
 def _atom(frag, size):
     """一段不含结构的字符 -> Box（用 mathtext + 手写英文字体）。"""
-    key = (frag, round(size, 2))
+    key = (_FORMULA_FONT.get(), frag, round(size, 2))
     if key in _ATOM_CACHE:
         return _ATOM_CACHE[key]
-    if frag.strip() in _GREEK:
+    hand_text = {'\\sum': '∑', '\\prod': '∏', '\\int': '∫',
+                 '\\infty': '∞', '\\sin': 'sin', '\\cos': 'cos',
+                 '\\tan': 'tan', '\\log': 'log', '\\ln': 'ln'}.get(frag.strip())
+    if hand_text is None and re.fullmatch(r'[A-Za-z0-9.,:;()\[\]|]+', frag):
+        hand_text = frag
+    roman = re.fullmatch(r'\\mathrm\{([A-Za-z0-9 ]+)\}', frag.strip())
+    if roman:
+        hand_text = roman.group(1)
+    if hand_text is not None:
+        hand = _font_atom(hand_text, size)
+        if hand is not None:
+            _ATOM_CACHE[key] = hand
+            return hand
+    if frag.strip() in _GREEK or frag.strip() in _GREEK.values():
         b = _cjk_atom(frag, size)
         _ATOM_CACHE[key] = b
         return b
@@ -307,6 +377,52 @@ def _atom(frag, size):
 
 def _space(w):
     return Box(w, 0, 0, lambda x, y: None)
+
+
+def _pen_symbol(symbol, size, rng):
+    """Draw common operators as a few confident pen movements.
+
+    Small endpoint and lean differences replace pixel-scale displacement.
+    Geometry and symbol identity stay fixed; this is not font substitution.
+    """
+    scale = size * DPI / 72
+    width, height = scale * 0.64, scale * 0.44
+    lean = rng.uniform(-0.035, 0.035)
+    rise = rng.uniform(-0.025, 0.025)
+    def draw(x, y):
+        def stroke(points):
+            points = np.asarray(points, np.float32)
+            u, v = points[:, 0], points[:, 1]
+            pts = np.stack([x + (u + lean*v)*width,
+                            y - scale*0.28 + (v + rise*u)*height], axis=1)
+            _poly(pts, scale*0.065, rng,
+                  profile=lambda t: 0.86 + 0.14*np.sin(np.pi*t))
+        if symbol in ('=', r'\approx', r'\leq', r'\geq'):
+            if symbol == r'\approx':
+                t = np.linspace(0, 1, 24)
+                for level in (-0.27, 0.27):
+                    stroke(np.stack([t, level + 0.12*np.sin(t*np.pi*2)], 1))
+            elif symbol == '=':
+                stroke([(0,-0.27),(1,-0.27)])
+                stroke([(0,0.27),(1,0.27)])
+            else:
+                path = [(1,-0.55),(0,-0.05),(1,0.4)]
+                if symbol == r'\geq':
+                    path = [(1-u,v) for u,v in path]
+                stroke(path)
+                stroke([(0,0.72),(1,0.72)])
+        elif symbol in ('+', '-', r'\times'):
+            if symbol == r'\times':
+                stroke([(0,-0.5),(1,0.5)])
+                stroke([(0,0.5),(1,-0.5)])
+            else:
+                stroke([(0,0),(1,0)])
+                if symbol == '+':
+                    stroke([(0.5,-0.65),(0.5,0.65)])
+        elif symbol == r'\to':
+            stroke([(0,0),(1,0)])
+            stroke([(0.68,-0.4),(1,0),(0.68,0.4)])
+    return Box(width + scale*0.12, scale*0.65, scale*0.12, draw)
 
 
 def _hbox(items, size, rng=None, gap=None):
@@ -364,8 +480,10 @@ def _frac(num, den, size, rng):
     pad = size * 0.24
     gap = size * 0.17
     w = max(num.w, den.w) + pad * 2
-    asc = num.asc + gap + lw
-    desc = den.desc + gap + lw
+    # Both sides need full child heights, including subscripts/large operators.
+    # Otherwise a nested fraction advertises a smaller box than it draws.
+    asc = size * 0.30 + num.asc + num.desc + gap + lw * 0.5
+    desc = max(0, -size * 0.30 + den.asc + den.desc + gap + lw * 0.5)
     # 分子略偏左、分母略偏右（真人不会居中得那么准）
     ndx = rng.uniform(-0.10, 0.10) * pad
     ddx = rng.uniform(-0.10, 0.10) * pad
@@ -384,7 +502,7 @@ def _frac(num, den, size, rng):
         _poly(pts, lw, rng,
               profile=lambda u: 1 + 0.12 * np.exp(-((u - 0.0) / 0.10) ** 2)
               + 0.10 * np.exp(-((u - 1.0) / 0.12) ** 2))
-        num.draw(x + (w - num.w) / 2 + ndx, ry - gap - lw * 0.5)
+        num.draw(x + (w - num.w) / 2 + ndx, ry - gap - lw * 0.5 - num.desc)
         den.draw(x + (w - den.w) / 2 + ddx, ry + gap + lw * 0.5 + den.asc)
     return Box(w, asc, desc, draw)
 
@@ -483,20 +601,20 @@ def _bigop(op, sub, sup, size, rng, limits_below=True):
     s = size * 0.78
     gap = size * 0.10
     if limits_below:
-        w = max(op.w, (sub.w if sub else 0)) + size * 0.10
-        asc = op.asc + (gap + sup.asc + s * 0.1 if sup else 0)
-        desc = op.desc + (gap + sub.desc + s * 0.2 if sub else 0)
+        w = max(op.w, sub.w if sub else 0, sup.w if sup else 0) + size * 0.10
+        asc = op.asc + (gap + sup.asc + sup.desc if sup else 0)
+        desc = op.desc + (gap + sub.asc + sub.desc if sub else 0)
 
         def draw(x, y):
             op.draw(x + (w - op.w) / 2, y)
             if sup:
-                sup.draw(x + (w - sup.w) / 2, y - op.asc - gap - sup.asc)
+                sup.draw(x + (w - sup.w) / 2, y - op.asc - gap - sup.desc)
             if sub:
                 sub.draw(x + (w - sub.w) / 2, y + op.desc + gap + sub.asc)
     else:
         w = op.w + max(sub.w if sub else 0, sup.w if sup else 0) + size * 0.22
-        asc = max(op.asc, sup.asc + size * 0.10 if sup else 0)
-        desc = max(op.desc, sub.desc + size * 0.30 if sub else 0)
+        asc = max(op.asc, op.asc * 0.55 + sup.asc if sup else 0)
+        desc = max(op.desc, op.desc + size * 0.26 + sub.desc if sub else 0)
 
         def draw(x, y):
             op.draw(x, y)
@@ -511,7 +629,8 @@ def _bigop(op, sub, sup, size, rng, limits_below=True):
 # ----------------------------- 解析 -----------------------------
 _STRUCT = {'frac', 'sqrt', 'left', 'right', 'sum', 'lim', 'prod', 'int',
            'quad', 'qquad', 'widetilde', 'overline'}
-_WRAP = {'mathrm', 'text', 'mathbf', 'mathit', 'operatorname', 'mathsf'}
+_WRAP = {'mathrm', 'text', 'mathbf', 'mathit', 'operatorname', 'mathsf',
+         'bar', 'hat', 'widehat', 'vec', 'dot', 'ddot', 'tilde', 'widetilde', 'overline'}
 _SINGLE_TOKEN_WRAP = {'mathrm', 'mathbf', 'mathit', 'mathsf'}
 
 
@@ -568,6 +687,11 @@ def _parse_seq(s, i, size, rng, stop=None):
                 else:
                     raise FormulaSyntaxError(f'命令 {s[i:j]} 缺少 {{内容}}。')
                 continue
+            if name in ('times', 'approx', 'leq', 'geq', 'to'):
+                flush()
+                items.append([_pen_symbol('\\' + name, size, rng), None, None])
+                i = j
+                continue
             if name == 'frac':
                 flush()
                 num, i = _group(s, j, size * 0.82, rng)
@@ -618,6 +742,11 @@ def _parse_seq(s, i, size, rng, stop=None):
             # 后面必须补一个空格，否则 \leq X 会被拼成 \leqX 报 Unknown symbol
             frag.append(s[i:j] + ' ')
             i = j
+            continue
+        if ch in '=+-':
+            flush()
+            items.append([_pen_symbol(ch, size, rng), None, None])
+            i += 1
             continue
         if ch in '_^':
             flush()
@@ -747,7 +876,16 @@ def _downgrade(tex):
 
 
 # ----------------------------- 入口 -----------------------------
-def render_formula(tex, size, rng, warp=0.55):
+def render_formula(tex, size, rng, warp=0.55, *, font_path=None):
+    """Render within a per-call font context; caches include the font path."""
+    token = _FORMULA_FONT.set(str(font_path) if font_path is not None else None)
+    try:
+        return _render_formula(tex, size, rng, warp)
+    finally:
+        _FORMULA_FONT.reset(token)
+
+
+def _render_formula(tex, size, rng, warp=0.55):
     """LaTeX（可带 $...$）-> alpha 图。"""
     body = tex.strip()
     if body.startswith('$'):
@@ -779,5 +917,9 @@ def render_formula(tex, size, rng, warp=0.55):
         xs = np.nonzero(m.any(0))[0]
         a = a[max(0, ys.min() - 2):ys.max() + 3, max(0, xs.min() - 2):xs.max() + 3]
     if warp:
-        a = he.warp_alpha(a, rng, warp)
+        # Structural pen paths already vary. Fine raster warping made clean
+        # lines and small superscripts visibly tremble.
+        greek_ink = (any(token in _GREEK for token in re.findall(r'\\[A-Za-z]+', body))
+                     or any(ch in body for ch in 'θφϕαβγδπσμω'))
+        a = he.warp_alpha(a, rng, min(warp, 0.55) if greek_ink else min(warp * 0.15, 0.10))
     return np.clip(a * rng.uniform(0.95, 1.0), 0, 1)

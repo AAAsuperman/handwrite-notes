@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """手写笔记引擎（字体轮廓 + 低频位移场路线）。
 
-为什么不用"骨架提取 + 逐笔重绘"：把字体笔画抽成中线再重画，字形必然走样，
-汉字会又丑又抖。**直接用字体轮廓渲染，再叠一个低频位移场**，
-字形完整、笔画清晰，"同字不同形"靠位移场实现 —— 这是看着最舒服的路线。
+当前默认使用字体轮廓与有界结构变化，优先保留清晰度。
+这不是对其他路线的限制：部件布局、原创异形字与逐笔书写可以独立实验，
+根据实际整页观感决定是否接入，不预先断言某条路线必然好或坏。
 
 核心规则（都是踩坑换来的）：
   1. 清晰第一：不加高斯模糊、不做逐字旋转插值。
@@ -80,6 +80,25 @@ def make_paper(w, h, seed, paper=PAPER):
     return Image.fromarray(result)
 
 
+def make_image_paper(w, h, path, fit='铺满'):
+    """Scale a user image to the final page before drawing any ink."""
+    from PIL import ImageOps
+    if fit not in {'铺满', '完整显示'}:
+        raise ValueError('未知的背景适配方式')
+    with Image.open(path) as source:
+        source = ImageOps.exif_transpose(source)
+        if source.width * source.height > 80_000_000:
+            raise ValueError('背景图片过大，请使用不超过 8000 万像素的图片。')
+        source = source.convert('RGBA')
+        opaque = Image.new('RGBA', source.size, 'white')
+        opaque.alpha_composite(source)
+        source = opaque.convert('RGB')
+        if fit == '铺满':
+            return ImageOps.fit(source, (w, h), method=Image.Resampling.LANCZOS)
+        return ImageOps.pad(source, (w, h), color=(255, 255, 255),
+                            method=Image.Resampling.LANCZOS)
+
+
 def draw_paper_pattern(page, pattern, color):
     draw = ImageDraw.Draw(page)
     rule = tuple(round(value * 0.86 + tint * 0.14)
@@ -102,7 +121,7 @@ def _is_han(ch):
                              0x20000 <= ord(ch) <= 0x323af)
 
 
-def _natural_han_alpha(a, rng):
+def _natural_han_alpha(a, rng, strength=1.0):
     """Smooth, bounded structural variation, preserving the glyph canvas."""
     h, w = a.shape
     if min(h, w) < 8 or not np.any(a > 0.3):
@@ -110,7 +129,7 @@ def _natural_han_alpha(a, rng):
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     u = xx / (w - 1) * 2 - 1
     v = yy / (h - 1) * 2 - 1
-    limit = min(1.5, max(0.25, min(h, w) * 0.028))
+    limit = min(2.5, max(0.25, min(h, w) * 0.045)) * strength
     dx = cv2.resize(np.array([[rng.uniform(-1, 1) for _ in range(3)]
                               for _ in range(2)], np.float32),
                     (w, h), interpolation=cv2.INTER_CUBIC)
@@ -122,10 +141,37 @@ def _natural_han_alpha(a, rng):
                  + v * rng.uniform(-0.35, 0.35), -1, 1)
     dy = np.clip(dy * 0.65 + v * rng.uniform(-0.45, 0.45)
                  + u * rng.uniform(-0.35, 0.35), -1, 1)
-    out = cv2.remap(a, xx + dx * edge * limit, yy + dy * edge * limit,
+    # Independently alter proportions and lean, rather than only ink opacity.
+    # Contract into the existing canvas so marks never spill into neighbours.
+    sx = 1 + rng.uniform(0.0, 0.08) * strength
+    sy = 1 + rng.uniform(0.0, 0.05) * strength
+    lean = rng.uniform(-0.045, 0.045) * strength
+    map_x = (xx - (w - 1) / 2) * sx + (w - 1) / 2
+    map_y = (yy - (h - 1) / 2) * sy + (h - 1) / 2
+    map_x += (yy - (h - 1) / 2) * lean
+    out = cv2.remap(a, map_x + dx * edge * limit, map_y + dy * edge * limit,
                     cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
                     borderValue=0)
     return np.clip(out * rng.uniform(0.96, 1.0), 0, 1)
+
+
+def _natural_mark_alpha(a, rng):
+    """Vary pen pressure on narrow marks without moving their anchors.
+
+    A dot, minus or subscript must keep its meaning and baseline. Smooth
+    pressure changes are safer here than bending or rotating the whole mark.
+    The source mask is never modified (formula boxes may cache it).
+    """
+    if not np.any(a > 0.03):
+        return a.copy()
+    h, w = a.shape
+    axis = w if w >= h else h
+    pressure = np.interp(np.linspace(0, 1, axis), [0, 0.5, 1],
+                         [rng.uniform(0.015, 0.10) for _ in range(3)])
+    pressure = pressure[None, :] if w >= h else pressure[:, None]
+    inner = cv2.erode(a, np.ones((3, 3), np.uint8),
+                      borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    return np.clip(a - (a - inner) * pressure, 0, 1).astype(np.float32)
 
 
 def char_alpha(ch, size, rng, mild=False, path=FONT_CJK, jitter=True):
@@ -143,7 +189,9 @@ def char_alpha(ch, size, rng, mild=False, path=FONT_CJK, jitter=True):
               max(0, xs.min() - 2):min(a.shape[1], xs.max() + 3)]
     if not jitter:
         return a
-    if not mild and _is_han(ch) and ch not in MID_CJK:
+    if min(a.shape) < 8:
+        return _natural_mark_alpha(a, rng)
+    if not mild and _is_han(ch):
         return _natural_han_alpha(a, rng)
     h, w = a.shape
     # 幅度要小：抖过头会显假、看着不舒服
@@ -199,11 +247,11 @@ def paste(page, a, px, py, color=INK, weight=0):
 
 
 # ----------------------------- 公式 -----------------------------
-def formula_alpha(tex, size, rng, warp=0.55):
+def formula_alpha(tex, size, rng, warp=0.55, *, font_path=None):
     """LaTeX -> alpha。结构（根号/分式/大括号/上下限）用手绘排版器，
     字符交给 mathtext + 手写英文字体。整体再过一遍位移场。"""
     import hw_formula
-    return hw_formula.render_formula(tex, size, rng, warp=warp)
+    return hw_formula.render_formula(tex, size, rng, warp=warp, font_path=font_path)
 
 
 # ----------------------------- 逐字符渲染 -----------------------------
@@ -292,12 +340,18 @@ def _pick_font(ch, path):
 
 
 def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True):
-    """逐字符渲染一行文字，返回结束 x。y 为基线。"""
+    """逐字符渲染一行文字，返回结束 x。y 为字框顶参考线。"""
     cx = float(x)
     x0 = float(x)
-    slope = rng.uniform(-0.0012, 0.0012)      # 整行极轻微倾斜
+    slope = rng.uniform(-0.002, 0.002) if jitter else 0
+    baseline_motion = 0.0
+    spacing_motion = 0.0
 
     for ch in text:
+        if jitter:
+            # Mean reversion creates rhythm without runaway line drift.
+            baseline_motion = 0.72 * baseline_motion + rng.uniform(-0.65, 0.65)
+            spacing_motion = 0.68 * spacing_motion + rng.uniform(-0.018, 0.018)
         if ch == ' ':
             cx += size * 0.17
             continue
@@ -347,9 +401,11 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
                 py = int(y + size * 0.82 - rz.max())            # 基线
         else:
             py = int(y)
-        yoff = (cx - x0) * slope + math.sin((cx - x0) / 300.0) * 0.35
-        paste(page, a, int(cx + rng.uniform(-0.35, 0.35)),
-              py + int(yoff) + int(rng.uniform(-0.4, 0.4)), color, weight)
+        yoff = (cx - x0) * slope + math.sin((cx - x0) / 180.0) * 0.65
+        # int(uniform(-0.4, 0.4)) was always zero: allow real sub-line drift.
+        drift = baseline_motion if jitter else 0
+        paste(page, a, cx + (rng.uniform(-0.6, 0.6) if jitter else 0),
+              py + (yoff if jitter else 0) + drift, color, weight)
 
         if len(cz):
             ink = (cz.max() - cz.min() + 1) * char_gap
@@ -361,6 +417,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
                 cx += ink + size * 0.075 + rng.uniform(-0.35, 0.45)
         else:
             cx += size * 0.6 * char_gap
+        cx += size * spacing_motion
     return cx
 
 
@@ -372,7 +429,7 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.37, font_pat
         if not part:
             continue
         if i % 2 == 1:
-            a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng, warp=0.55 if jitter else 0)
+            a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng, warp=0.55 if jitter else 0, font_path=font_path)
             paste(page, a, int(cx), int(y + size * 0.30 - a.shape[0] * 0.55), color, weight)
             cx += a.shape[1] + size * 0.14
         else:
@@ -410,6 +467,14 @@ def wrap(text, n):
             cur += unit
     if cur:
         out.append(cur)
+    # Balance a tiny Chinese tail instead of leaving one character alone.
+    # Restrict this to prose so mathematical/number units stay untouched.
+    if len(out) >= 2 and len(out[-1]) <= 2 and len(out[-2]) >= 8:
+        import unicodedata
+        tail = out[-2] + out[-1]
+        if all(_is_han(ch) or unicodedata.category(ch).startswith('P') for ch in tail):
+            middle = (len(tail) + 1) // 2
+            out[-2:] = [tail[:middle], tail[middle:]]
     return out
 
 
@@ -440,7 +505,8 @@ class Handwriter:
 
     def __init__(self, page_w=1650, margin_l=120, margin_r=100, seed=21,
                  wrap_chars=26, cjk_font=None, ink=None, paper=None,
-                 font_scale=1.0, line_gap=1.0, char_gap=1.0, paper_pattern="空白纸", weight=0, jitter=True):
+                 font_scale=1.0, line_gap=1.0, char_gap=1.0, paper_pattern="空白纸", weight=0, jitter=True,
+                 background_image=None, background_fit='铺满'):
         self.page_w = page_w
         self.ml, self.mr = margin_l, margin_r
         self.maxw = page_w - margin_l - margin_r
@@ -450,6 +516,8 @@ class Handwriter:
         self.ink = ink or INK
         self.paper = paper or PAPER
         self.paper_pattern = paper_pattern
+        self.background_image = background_image
+        self.background_fit = background_fit
         self.weight = weight
         self.jitter = jitter
         self.fs = {k: max(8, int(round(v * font_scale))) for k, v in self.FS.items()}
@@ -482,17 +550,17 @@ class Handwriter:
         g = self.line_gap
         for kind, text, span in plan:
             if kind == 'f':
-                a = _at_source(span, formula_alpha, text, self.fs['f'], random.Random(1), warp=0)
+                a = _at_source(span, formula_alpha, text, self.fs['f'], random.Random(1), warp=0, font_path=self.cjk_font)
                 height = a.shape[0]
                 if a.shape[1] > self.maxw:
                     height = max(2, int(height * self.maxw / a.shape[1]))
                 yield height + math.ceil(28 * g) + 3
             elif kind == 'h':
-                yield math.ceil(self.fs[kind] + 54 * g + 6)
+                yield math.ceil(0.82 * self.fs[kind] + 54 * g + 6)
             elif kind == 'gap':
                 yield math.ceil((self.LH['gap'] + 28) * g)
             else:
-                yield math.ceil(1.06 * self.fs[kind] + 50 * g + 2)
+                yield math.ceil(0.82 * self.fs[kind] + 50 * g + 2)
 
     def page_plans(self, page_height):
         """Keep an entire paragraph line or display formula on the same page."""
@@ -521,8 +589,9 @@ class Handwriter:
             raise ValueError('长图超过 JPG 的高度限制。请开启长文分页或选择 PNG。')
         if self.page_w * height > 80_000_000:
             raise ValueError('单张图片过大。请开启长文分页，或将特长公式拆成多个公式块。')
-        page = make_paper(self.page_w, height, seed=self.seed, paper=self.paper)
-        if self.paper_pattern != '空白纸':
+        page = (make_image_paper(self.page_w, height, self.background_image, self.background_fit)
+                if self.background_image else make_paper(self.page_w, height, seed=self.seed, paper=self.paper))
+        if not self.background_image and self.paper_pattern != '空白纸':
             draw_paper_pattern(page, self.paper_pattern, self.paper)
         y = 70
         last_bottom = 0
@@ -535,15 +604,15 @@ class Handwriter:
             y = max(y, last_bottom + int((16 if kind in ('t', 'm', 'h') else 28) * g))
             if kind == 'h':
                 y += int(26 * g)
-                draw_line(page, self.ml + rng.uniform(-2, 2), y + self.fs['h'] * 0.8,
+                draw_line(page, self.ml + rng.uniform(-2, 2), y,
                           text, self.fs['h'], rng, color=self.ink,
                           font_path=self.cjk_font, char_gap=self.char_gap,
                           weight=self.weight, jitter=self.jitter)
-                last_bottom = y + self.fs['h'] + 4
+                last_bottom = y + self.fs['h'] * 0.82 + 4
                 y = last_bottom + int(26 * g)
                 continue
             if kind in ('t', 'm'):
-                base = y + self.fs[kind] * 0.86 + rng.uniform(-0.6, 0.6)
+                base = y + rng.uniform(-0.6, 0.6)
                 x = self.ml + rng.uniform(-1.5, 1.5)
                 if kind == 't':
                     draw_line(page, x, base, text, self.fs['t'], rng, color=self.ink,
@@ -553,17 +622,17 @@ class Handwriter:
                     _at_source(span, draw_mixed, page, x, base, text, rng, self.fs['m'], color=self.ink,
                                font_path=self.cjk_font, char_gap=self.char_gap,
                           weight=self.weight, jitter=self.jitter)
-                last_bottom = base + self.fs[kind] * 0.20
+                last_bottom = base + self.fs[kind] * 0.82
                 y = last_bottom + int(50 * g) + rng.uniform(-0.8, 0.8)
                 continue
             # 整行公式
-            a = _at_source(span, formula_alpha, text, self.fs['f'], rng, warp=0.55 if self.jitter else 0)
+            a = _at_source(span, formula_alpha, text, self.fs['f'], rng, warp=0.55 if self.jitter else 0, font_path=self.cjk_font)
             if a.shape[1] > self.maxw:
                 s = self.maxw / a.shape[1]
                 a = cv2.resize(a, (self.maxw, max(2, int(a.shape[0] * s))),
                                interpolation=cv2.INTER_AREA)
             paste(page, a, self.ml + 6 + int(rng.uniform(-2, 2)),
-                  y + int(rng.uniform(-2, 2)), color=self.ink)
+                  y + int(rng.uniform(-2, 2)), color=self.ink, weight=self.weight)
             last_bottom = y + a.shape[0]
             y = last_bottom + int(26 * g) + rng.uniform(-0.8, 0.8)
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)

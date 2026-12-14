@@ -22,6 +22,7 @@ binaries = [item for item in a.binaries if "opencv_videoio_ffmpeg" not in item[0
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, binaries, a.datas, [],
-    name="HandwriteNotes-win-x64", console=False, upx=False,
+    name="HandwriteNotes-v2.1.4-win-x64", console=False, upx=False,
     icon=str(root / "assets" / "feather.ico"),
+    version=str(root / "packaging" / "version_info.txt"),
 )

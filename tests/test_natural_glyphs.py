@@ -11,13 +11,13 @@ from hw_engine import char_alpha, _natural_han_alpha, FONT_CJK
 
 class NaturalGlyphTests(unittest.TestCase):
     def test_same_seed_reproducible(self):
-        for ch in "解概率函数":
+        for ch in "解概率函数一二三":
             a = char_alpha(ch, 54, random.Random(21))
             b = char_alpha(ch, 54, random.Random(21))
             np.testing.assert_array_equal(a, b)
 
     def test_repeated_glyphs_vary_without_canvas_growth(self):
-        for ch in "解概率函数":
+        for ch in "解概率函数二三":
             with self.subTest(ch=ch):
                 base = char_alpha(ch, 54, random.Random(21), jitter=False)
                 rng = random.Random(21)
@@ -36,6 +36,14 @@ class NaturalGlyphTests(unittest.TestCase):
         a = char_alpha("解", 54, random.Random(1), jitter=False)
         b = char_alpha("解", 54, random.Random(2), jitter=False)
         np.testing.assert_array_equal(a, b)
+
+    def test_variation_changes_shape_after_opacity_is_removed(self):
+        # Threshold masks: an opacity-only change cannot satisfy this check.
+        rng = random.Random(42)
+        masks = [char_alpha('概', 84, rng) > 0.4 for _ in range(10)]
+        differences = [np.logical_xor(masks[0], m).sum() /
+                       np.logical_or(masks[0], m).sum() for m in masks[1:]]
+        self.assertGreater(float(np.median(differences)), 0.12)
 
     def test_small_blank_mask(self):
         a = np.zeros((5, 5), dtype=np.float32)
