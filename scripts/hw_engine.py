@@ -663,12 +663,10 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=1.18, font_pat
             continue
         if i % 2 == 1:
             a = None
-            if STROKE_MODE:
-                try:
-                    import hw_stroke as _S
-                    a = stroke_math_alpha(part, size * math_scale, rng, STROKE_HAND, STROKE_PEN)
-                except Exception:
-                    a = None
+            try:
+                a = font_math_alpha(part, size, rng, font_path=font_path, jitter=jitter)
+            except Exception:
+                a = None
             if a is None:
                 a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng, warp=0.55 if jitter else 0)
             # 行内公式单独看偏细，和汉字的笔画厚度差太多 —— 加粗一点再贴
@@ -725,6 +723,109 @@ GREEK_TO_UNI = {
 }
 COMPLEX_CMDS = ('\\frac', '\\sqrt', '\\iint', '\\iiint', '\\int', '\\sum',
                 '\\prod', '\\lim', '\\begin', '\\left', '\\right', '\\matrix')
+
+
+def _parse_math_units(body: str):
+    """把简单 LaTeX 拆成 (字符, 升降级别)。复杂结构返回 None。"""
+    for cmd in COMPLEX_CMDS:
+        if cmd in body:
+            return None
+    units = []
+    i, n = 0, len(body)
+    while i < n:
+        c = body[i]
+        if c == '\\':
+            j = i + 1
+            while j < n and body[j].isalpha():
+                j += 1
+            name = body[i + 1:j]
+            if name in GREEK_TO_UNI:
+                units.append((GREEK_TO_UNI[name], 0))
+            elif name in ('sin', 'cos', 'tan', 'log', 'ln', 'exp', 'max', 'min', 'cov', 'var'):
+                for chx in name:
+                    units.append((chx, 0))
+            elif name in ('left', 'right', 'mathrm', 'text'):
+                pass
+            elif name == 'cdot':
+                units.append(('·', 0))
+            elif name == 'times':
+                units.append(('×', 0))
+            i = j
+            continue
+        if c in '^_':
+            i += 1
+            if i < n and body[i] == '{':
+                depth, start = 0, i
+                while i < n:
+                    if body[i] == '{':
+                        depth += 1
+                    elif body[i] == '}':
+                        depth -= 1
+                        if depth == 0:
+                            i += 1
+                            break
+                    i += 1
+                grp = body[start + 1:i - 1]
+            else:
+                grp = body[i]
+                i += 1
+            for chx in grp:
+                units.append((chx, 1 if c == '^' else -1))
+            continue
+        if c in '{} ':
+            i += 1
+            continue
+        units.append((c, 0))
+        i += 1
+    return units
+
+
+def font_math_alpha(tex: str, size: float, rng, font_path: str = None, jitter: bool = True):
+    """用和正文同一套字体渲染行内公式；复杂结构返回 None。"""
+    import numpy as np
+    body = tex.strip()
+    if body.startswith('$') and body.endswith('$'):
+        body = body[1:-1]
+    units = _parse_math_units(body)
+    if not units:
+        return None
+
+    small = size * 0.66
+    widths, sizes = [], []
+    for ch, lv in units:
+        sz = small if lv else size
+        try:
+            f = ImageFont.truetype(font_path or FONT_CJK, max(8, int(round(sz))))
+            w = float(f.getlength(ch))
+        except Exception:
+            return None
+        widths.append(max(2.0, w))
+        sizes.append(sz)
+
+    asc = max(size * 0.92 + size * 0.30, size)
+    desc = size * 0.30
+    H = int(asc + desc)
+    W = int(sum(widths)) + 6
+    canvas = np.zeros((H, W), np.float32)
+    baseline = asc
+
+    x = 0.0
+    for (ch, lv), w, sz in zip(units, widths, sizes):
+        dy = -size * 0.34 if lv > 0 else (size * 0.20 if lv < 0 else 0.0)
+        try:
+            a = char_alpha(ch, sz, rng, path=font_path or FONT_CJK, jitter=jitter)
+        except Exception:
+            return None
+        if a is None or getattr(a, 'size', 0) == 0:
+            return None
+        paste(canvas, a, int(x), int(baseline + dy - a.shape[0]))
+        x += w
+
+    m = canvas > 0.04
+    if not m.any():
+        return None
+    ys, xs = np.nonzero(m)
+    return np.clip(canvas[ys.min():ys.max() + 1, xs.min():xs.max() + 1], 0, 1)
 
 
 def stroke_math_alpha(tex: str, size: float, rng, hand, pen):
@@ -951,8 +1052,9 @@ class Handwriter:
             import hw_stroke as _hs
             STROKE_HAND, _pen_w = _hs.hand_preset(stroke_hand or "标准")
             # 「粗细」直接调笔宽：细 0.85 / 适中 1.0 / 粗 1.25
-            _w = {1: 1.28, 0: 1.0}.get(int(weight or 0), 0.86)
-            STROKE_PEN = _hs.Pen(width=_pen_w * _w)
+            # 1.45：笔画线宽对齐字体笔画（字体字干约 0.075em，笔画预设只有 0.046em）
+            _w = {1: 1.20, 0: 1.0}.get(int(weight or 0), 0.80)
+            STROKE_PEN = _hs.Pen(width=_pen_w * 1.45 * _w)
         self.fs = {k: max(8, int(round(v * font_scale))) for k, v in self.FS.items()}
         self.line_gap = line_gap
         self.char_gap = char_gap
