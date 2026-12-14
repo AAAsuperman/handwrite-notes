@@ -161,6 +161,77 @@ import re as _re
 _HAN_RE = _re.compile(r"[\u3400-\u9fff]")
 
 
+def _unwrap_cmd(s: str, cmd: str) -> str:
+    """把 \cmd{...} 的壳去掉，保留花括号内容（按括号配对，不误伤嵌套）。"""
+    key = "\\" + cmd + "{"
+    out = []
+    i = 0
+    while i < len(s):
+        if s.startswith(key, i):
+            j = i + len(key)
+            depth = 1
+            start_content = j
+            while j < len(s) and depth > 0:
+                if s[j] == "{":
+                    depth += 1
+                elif s[j] == "}":
+                    depth -= 1
+                j += 1
+            out.append(s[start_content:j - 1])
+            i = j
+        else:
+            out.append(s[i])
+            i += 1
+    return "".join(out)
+
+
+def _clean_display_tex(s: str) -> list:
+    """整理显示公式：去掉 boxed/aligned 外壳、拆成多行 TeX。"""
+    s = s.strip()
+    s = _unwrap_cmd(s, "boxed")
+    s = _re.sub(r"\\begin\{(aligned|aligned\*|gathered|split|array)\}(\{[^}]*\})?", "", s)
+    s = _re.sub(r"\\end\{(aligned|aligned\*|gathered|split|array)\}", "", s)
+    s = s.replace("&", "")
+    s = _re.sub(r"\\operatorname\{([\w\u4e00-\u9fff]+)\}", r"\\mathrm{\1}", s)
+    s = _re.sub(r"\\qquad|\\quad", r"\\;", s)
+    s = _re.sub(r"\r?\n", r"\\\\", s)      # 原始换行也当作公式换行
+    rows = _re.split(r"\\\\", s)
+    out = []
+    for r in rows:
+        r = r.strip()
+        if r:
+            out.extend(_row_to_lines(r))
+    return out or ["$" + s.strip() + "$"]
+
+
+def _row_to_lines(row: str) -> list:
+    """一行 TeX -> 若干行：\text{中文} 拆成混排（$公式$ 中文 $公式$）。"""
+    parts = _re.split(r"(\\text\{[^}]*[\u4e00-\u9fff][^}]*\})", row)
+    if len(parts) == 1:
+        return ["$" + row + "$"]
+    segs = []
+    for p in parts:
+        m = _re.match(r"\\text\{([^}]*)\}", p)
+        if m:
+            segs.append(m.group(1))
+        else:
+            p = p.strip()
+            if p:
+                segs.append("$" + p + "$")
+    return ["".join(segs)] if segs else []
+
+
+def _normalize_tex_blocks(text: str) -> str:
+    """把 \[ \] / \( \) 统一成 $...$，并把 aligned 拆成多行公式。"""
+    def repl_display(m):
+        rows = _clean_display_tex(m.group(1))
+        return "\n" + "\n".join(rows) + "\n"
+
+    text = _re.sub(r"\\\[(.*?)\\\]", repl_display, text, flags=_re.S)
+    text = _re.sub(r"\\\((.*?)\\\)", lambda m: "$" + m.group(1).strip() + "$", text, flags=_re.S)
+    return text
+
+
 def parse_text(text, *, source_spans=None):
     """把用户直接输入的文字解析成 (kind, text) 列表。
 
@@ -174,6 +245,7 @@ def parse_text(text, *, source_spans=None):
 
     连续的多行公式环境（\\begin...\\end 或含 & \\ 的行）会合并成一个公式块。
     """
+    text = _normalize_tex_blocks(text)
     raw_lines = text.split("\n")
     lines = []
     i = 0
@@ -185,6 +257,8 @@ def parse_text(text, *, source_spans=None):
             lines.append(('gap', ''))
             i += 1
             continue
+        s = _re.sub(r"^#+\s*", "", s)      # Markdown 标题符号去掉
+        s = _re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
         if s.startswith('#'):
             lines.append(('h', s[1:].strip()))
             i += 1

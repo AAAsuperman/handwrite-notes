@@ -484,7 +484,9 @@ def formula_alpha(tex, size, rng, warp=0.55):
                 return _np.clip(a_stroke, 0.0, 1.0)
         except Exception:
             pass
-    size = _match_math_size(size * (1.06 if STROKE_MODE else 1.0))
+    # 整行公式（含分式/求和）要按显示字号放大，行内才用 1.06
+    boost = 1.45 if ("\\frac" in tex or "\\sum" in tex or "\\sqrt" in tex or "\\int" in tex) else (1.06 if STROKE_MODE else 1.05)
+    size = _match_math_size(size * boost)
     a = _mathtext_alpha(tex, size)
     if a is None:
         # TeX 解析失败（命令不支持等）：退回逐字符渲染，保证有输出
