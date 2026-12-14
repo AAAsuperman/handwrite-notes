@@ -254,24 +254,48 @@ def paste(page, a, px, py, color=INK, weight=0):
 
 
 # ----------------------------- 公式 -----------------------------
+def _mathtext_alpha(tex, size):
+    """用 matplotlib mathtext 官方排版渲染公式，返回 alpha（位置不会错乱）。"""
+    import numpy as np
+    from matplotlib.mathtext import MathTextParser
+    from matplotlib.font_manager import FontProperties
+    _init_mathtext()
+    body = tex.strip()
+    if body.startswith('$') and body.endswith('$'):
+        body = body[1:-1]
+    dpi = 100
+    parser = MathTextParser('agg')
+    try:
+        width, height, depth, _, image = parser.parse(body, dpi=dpi, prop=FontProperties(size=size))
+    except Exception:
+        return None
+    a = np.asarray(image, dtype=np.float32) / 255.0
+    if a.size == 0 or a.max() < 0.02:
+        return None
+    ys, xs = np.nonzero(a > 0.06)
+    if len(ys) == 0:
+        return None
+    return np.clip(a[ys.min():ys.max() + 1, xs.min():xs.max() + 1], 0, 1)
+
+
 def formula_alpha(tex, size, rng, warp=0.55):
     """LaTeX -> alpha。
 
-    笔画模式下用 mathtext 排版（结构稳），但把笔画压细、并略缩一点，
-    让公式的线宽和手写正文接近，不至于一块粗一块细。
+    笔画模式：用 mathtext 官方排版（括号/分式位置可靠），再压细、略缩，
+    让公式的线宽和手写正文接近。
+    非笔画模式：保持原来的 hw_formula（手绘结构）。
     """
-    import hw_formula
     import numpy as np
-    a = hw_formula.render_formula(tex, size, rng, warp=warp)
-    if not STROKE_MODE or a is None or getattr(a, 'size', 0) == 0:
-        return a
-    # 压细：gamma > 1 让边缘变淡变细；再整体缩到 0.94 让字号更接近手写
-    out = np.clip(np.clip(a, 0.0, 1.0) ** 1.75, 0.0, 1.0)
-    h, w = out.shape
-    nh, nw = max(2, int(h * 0.94)), max(2, int(w * 0.94))
-    import cv2
-    out = cv2.resize(out, (nw, nh), interpolation=cv2.INTER_AREA)
-    return out
+    if STROKE_MODE:
+        a = _mathtext_alpha(tex, size * 1.06)
+        if a is not None:
+            out = np.clip(np.clip(a, 0.0, 1.0) ** 1.75, 0.0, 1.0)
+            h, w = out.shape
+            import cv2
+            return cv2.resize(out, (max(2, int(w * 0.94)), max(2, int(h * 0.94))),
+                              interpolation=cv2.INTER_AREA)
+    import hw_formula
+    return hw_formula.render_formula(tex, size, rng, warp=warp)
 
 
 # ----------------------------- 逐字符渲染 -----------------------------
