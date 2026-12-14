@@ -20,6 +20,7 @@ from functools import lru_cache
 import numpy as np
 import cv2
 from PIL import Image, ImageDraw, ImageFont
+from stroke_pack import StrokePack, render_strokes
 
 # 兼容 PyInstaller 打包：exe 运行时 __file__ 指向临时解压目录，字体需用 _MEIPASS 定位
 if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
@@ -396,13 +397,14 @@ def _pick_font(ch, path):
     return None
 
 
-def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True):
+def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True, stroke_pack=None, variant_history=None):
     """逐字符渲染一行文字，返回结束 x。y 为字框顶参考线。"""
     cx = float(x)
     x0 = float(x)
     slope = rng.uniform(-0.002, 0.002) if jitter else 0
     baseline_motion = 0.0
     spacing_motion = 0.0
+    history = {} if variant_history is None else variant_history
 
     for ch in text:
         if jitter:
@@ -419,7 +421,8 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
         if _is_garbage(ch):
             cx += size * 0.30            # 占位留白，但不画方框
             continue
-        use_font = _pick_font(ch, font_path)
+        variant = stroke_pack.choose(ch, rng, history) if stroke_pack is not None and _is_han(ch) else None
+        use_font = _pick_font(ch, font_path) if variant is None else font_path
         if use_font is None:
             cx += size * 0.30
             continue
@@ -438,7 +441,8 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
             continue
 
         is_dms = ch in DMS
-        a = char_alpha(ch, size, rng, mild=(is_dms or ch.isascii()), path=use_font, jitter=jitter)
+        a = (render_strokes(variant, size) if variant is not None else
+             char_alpha(ch, size, rng, mild=(is_dms or ch.isascii()), path=use_font, jitter=jitter))
         if a.max() <= 0.02:
             cx += size * 0.5
             continue
@@ -478,10 +482,285 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
     return cx
 
 
-def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.37, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True):
+def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.37, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True, stroke_pack=None, variant_history=None):
     """行内混排：$...$ 走公式排版，其余逐字符手写。"""
-    parts = text.split('$')
+    parts = text.split('
+    for i, part in enumerate(parts):
+        if not part:
+            continue
+        if i % 2 == 1:
+            a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng, warp=0.55 if jitter else 0, font_path=font_path)
+            paste(page, a, int(cx), int(y + size * 0.30 - a.shape[0] * 0.55), color, weight)
+            cx += a.shape[1] + size * 0.14
+        else:
+            cx = draw_line(page, int(cx), y, part, size, rng, color, font_path=font_path, char_gap=char_gap,
+                           weight=weight, jitter=jitter, stroke_pack=stroke_pack, variant_history=history)
+    return cx
+
+
+def wrap(text, n):
+    """按语义断行：数字/角度数值/带下标算式不可拆；行尾不留孤立运算符。"""
+    out, cur = [], ''
+    i, L = 0, len(text)
+    while i < L:
+        ch = text[i]
+        if ch.isdigit():
+            j = i
+            while j < L and (text[j].isdigit() or text[j] in '°′″.'):
+                j += 1
+            unit = text[i:j]; i = j
+        elif ch in 'θδλαβφ' and i + 1 < L and text[i + 1] in '₁₂₃₄':
+            j = i + 2
+            while j < L and text[j] in ' =':
+                j += 1
+            while j < L and (text[j].isdigit() or text[j] in '°′″.'):
+                j += 1
+            unit = text[i:j]; i = j
+        else:
+            unit = ch; i += 1
+        if len(cur) + len(unit) > n and cur:
+            carry = ''
+            while cur and cur[-1] in '=+−-/,;：、':
+                carry = cur[-1] + carry; cur = cur[:-1]
+            out.append(cur); cur = carry + unit
+        else:
+            cur += unit
+    if cur:
+        out.append(cur)
+    # Balance a tiny Chinese tail instead of leaving one character alone.
+    # Restrict this to prose so mathematical/number units stay untouched.
+    if len(out) >= 2 and len(out[-1]) <= 2 and len(out[-2]) >= 8:
+        import unicodedata
+        tail = out[-2] + out[-1]
+        if all(_is_han(ch) or unicodedata.category(ch).startswith('P') for ch in tail):
+            middle = (len(tail) + 1) // 2
+            out[-2:] = [tail[:middle], tail[middle:]]
+    return out
+
+
+def _layout_units(text, mixed=False):
+    """Split at safe boundaries, never inside a dollar-delimited formula,
+    ASCII word, or numeric value (including decimal and angle notation).
+    """
+    chunks = re.split(r'(\$[^$]*\$)', text) if mixed else [text]
+    units = []
+    for i, chunk in enumerate(chunks):
+        if mixed and i % 2:
+            units.append(chunk)
+        else:
+            units.extend(re.findall(r'[0-9][0-9.°′″]*|[A-Za-z_][A-Za-z_0-9]*|.', chunk, re.S))
+    return units
+
+
+# ----------------------------- 页面 -----------------------------
+def _at_source(span, draw, *args, **kwargs):
+    from hw_formula import FormulaSyntaxError
+    try:
+        return draw(*args, **kwargs)
+    except FormulaSyntaxError as exc:
+        if span is not None:
+            exc.source_span = span
+        raise
+
+
+class Handwriter:
+    """按行类型累积内容，最后渲染成一张图。
+
+    行类型：
+      'h'  题号/标题
+      't'  纯文字（可含 ₁₂ 下标、°′″、希腊字母）
+      'm'  文字 + $公式$ 混排
+      'f'  整行公式（LaTeX，不折行）
+      'gap' 空行
+    """
+
+    FS = {'h': 56, 't': 54, 'm': 54, 'f': 21}
+    LH = {'h': 76, 't': 88, 'm': 88, 'f': 70, 'gap': 40}
+
+    def __init__(self, page_w=1650, margin_l=120, margin_r=100, seed=21,
+                 wrap_chars=26, cjk_font=None, ink=None, paper=None,
+                 font_scale=1.0, line_gap=1.0, char_gap=1.0, paper_pattern="空白纸", weight=0, jitter=True,
+                 background_image=None, background_fit='铺满', stroke_pack=None):
+        self.page_w = page_w
+        self.ml, self.mr = margin_l, margin_r
+        self.maxw = page_w - margin_l - margin_r
+        if self.maxw <= 0:
+            raise ValueError('画布宽度必须大于左右边距之和。')
+        self.seed = seed
+        self.wrap_chars = wrap_chars
+        self.cjk_font = cjk_font or FONT_CJK
+        self.ink = ink or INK
+        self.paper = paper or PAPER
+        self.paper_pattern = paper_pattern
+        self.background_image = background_image
+        self.background_fit = background_fit
+        self.weight = weight
+        self.jitter = jitter
+        self.stroke_pack = (StrokePack.load(stroke_pack) if isinstance(stroke_pack, (str, os.PathLike)) else stroke_pack)
+        self.fs = {k: max(8, int(round(v * font_scale))) for k, v in self.FS.items()}
+        self.line_gap = line_gap
+        self.char_gap = char_gap
+        self.lines = []
+        self.source_spans = []
+
+    def add(self, kind, text='', *, source_span=None):
+        self.lines.append((kind, text))
+        self.source_spans.append(source_span)
+        return self
+
+    # ---- 排版规划 ----
+    def _row_seed(self, kind, text, span):
+        # Identical inputs give identical measurements, including after pagination.
+        payload = repr((self.seed, kind, text, span)).encode('utf-8')
+        return int.from_bytes(hashlib.blake2b(payload, digest_size=8).digest(), 'big')
+
+    def _layout_row(self, kind, text, span):
+        row = _InkRow()
+        rng = random.Random(self._row_seed(kind, text, span))
+        if kind == 'f':
+            a = _at_source(span, formula_alpha, text, self.fs['f'], rng,
+                           warp=0.55 if self.jitter else 0, font_path=self.cjk_font)
+            if a.shape[1] > self.maxw:
+                a = cv2.resize(a, (self.maxw, max(1, int(a.shape[0] * self.maxw / a.shape[1]))),
+                               interpolation=cv2.INTER_AREA)
+            paste(row, a, 0, 0, weight=self.weight)
+            return row, float(a.shape[1])
+        fn = draw_mixed if kind == 'm' else draw_line
+        args = (rng, self.fs[kind]) if kind == 'm' else (self.fs[kind], rng)
+        advance = _at_source(span, fn, row, 0, 0, text, *args,
+                             font_path=self.cjk_font, char_gap=self.char_gap,
+                             weight=self.weight, jitter=self.jitter, stroke_pack=self.stroke_pack)
+        return row, advance
+
+    def _fits(self, kind, text, span):
+        row, advance = self._layout_row(kind, text, span)
+        left, _, right, _ = row.bounds()
+        # Include a leading indent, but ignore trailing inter-character spacing
+        # when real ink exists. Empty/mocked rows still respect the advance.
+        width = right - min(0, left) if row.parts else advance
+        return width <= self.maxw
+
+    def _fit_rows(self, kind, text, span):
+        units = _layout_units(text, mixed=(kind == 'm'))
+        if not units:
+            yield (kind, text, span)
+            return
+        offset = 0
+        # Limit each trial to a plausible row length. This prevents a pasted
+        # 10,000-character paragraph from allocating a single huge ink row.
+        trial_limit = max(8, int(self.maxw / max(1, self.fs[kind])) * 4)
+        while offset < len(units):
+            stop = min(len(units), offset+trial_limit)
+            whole = ''.join(units[offset:stop])
+            if self._fits(kind, whole, span):
+                best = stop
+            else:
+                lo, hi, best = offset+1, stop-1, offset
+                while lo <= hi:
+                    mid = (lo+hi)//2
+                    if self._fits(kind, ''.join(units[offset:mid]), span):
+                        best, lo = mid, mid+1
+                    else:
+                        hi = mid-1
+            if best == offset:
+                token = units[offset]
+                if kind == 'm' and token.startswith('$') and token.endswith('$'):
+                    yield ('f', token, span)
+                else:
+                    raise ValueError('文字单元超出画布：请减小字号或增大画布宽度。')
+                offset += 1
+                continue
+            yield (kind, ''.join(units[offset:best]), span)
+            offset = best
+
+    def _plan(self):
+        plan = []
+        for (kind, text), span in zip(self.lines, self.source_spans):
+            if kind in ('f', 'gap'):
+                plan.append((kind, text, span))
+            elif kind == 't':
+                for seg in wrap(text, self.wrap_chars):
+                    plan.extend(self._fit_rows(kind, seg, span))
+            else:
+                plan.extend(self._fit_rows(kind, text, span))
+        return plan
+
+    def _row_geometry(self, kind, row):
+        _, top, _, bottom = row.bounds()
+        if kind != 'f':
+            top = min(0, top)
+            bottom = max(bottom, math.ceil(self.fs[kind] * 0.82))
+        padding = math.ceil((28 if kind == 'f' else 54 if kind == 'h' else 50)
+                            * self.line_gap)
+        return top, max(1, bottom-top), max(2, padding)
+
+    def _row_heights(self, plan):
+        for kind, text, span in plan:
+            if kind == 'gap':
+                yield math.ceil((self.LH['gap'] + 28) * self.line_gap)
+                continue
+            row, _ = self._layout_row(kind, text, span)
+            _, height, padding = self._row_geometry(kind, row)
+            yield height + padding
+
+    def page_plans(self, page_height):
+        """Keep an entire paragraph line or display formula on the same page."""
+        groups = []
+        page = []
+        used = 220
+        plan = self._plan()
+        for row, height in zip(plan, self._row_heights(plan)):
+            if page and used + height > page_height:
+                groups.append(page)
+                page, used = [], 220
+            if page or row[0] != 'gap':
+                page.append(row)
+                used += height
+        if page:
+            groups.append(page)
+        return groups or [plan]
+
+    def render(self, out_path, *, plan=None):
+        if plan is None:
+            plan = self._plan()
+        if self.maxw <= 0:
+            raise ValueError('画布宽度必须大于左右边距之和。')
+        height = 220 + sum(self._row_heights(plan))
+        if os.path.splitext(out_path)[1].lower() in {'.jpg', '.jpeg'} and height > 65000:
+            raise ValueError('长图超过 JPG 的高度限制。请开启长文分页或选择 PNG。')
+        if self.page_w * height > 80_000_000:
+            raise ValueError('单张图片过大。请开启长文分页，或将特长公式拆成多个公式块。')
+        page = (make_image_paper(self.page_w, height, self.background_image, self.background_fit)
+                if self.background_image else make_paper(self.page_w, height, seed=self.seed, paper=self.paper))
+        if not self.background_image and self.paper_pattern != '空白纸':
+            draw_paper_pattern(page, self.paper_pattern, self.paper)
+        y = 70
+        for kind, text, span in plan:
+            if kind == 'gap':
+                y += math.ceil((self.LH['gap'] + 28) * self.line_gap)
+                continue
+            row, advance = self._layout_row(kind, text, span)
+            left, ink_top, right, _ = row.bounds()
+            top, row_height, padding = self._row_geometry(kind, row)
+            if row.parts:
+                if right-min(0,left) > self.maxw:
+                    raise ValueError('正文或行内公式超出画布，请调整字号或画布宽度。')
+                # Place using the same exact ink bounds used by pagination.
+                # Left/top overhang is retained rather than clipped.
+                paste(page, row.alpha(), self.ml + max(0,left), y + ink_top-top,
+                      color=self.ink)
+            elif advance > self.maxw:
+                raise ValueError('正文超出画布，请调整字号或画布宽度。')
+            y += row_height + padding
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        if os.path.splitext(out_path)[1].lower() == '.png':
+            page.save(out_path, 'PNG')
+        else:
+            page.save(out_path, 'JPEG', quality=95, subsampling=0)
+        return page.size
+)
     cx = float(x)
+    history = {} if variant_history is None else variant_history
     for i, part in enumerate(parts):
         if not part:
             continue
