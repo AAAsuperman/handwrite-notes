@@ -102,7 +102,7 @@ def _is_han(ch):
                              0x20000 <= ord(ch) <= 0x323af)
 
 
-def _natural_han_alpha(a, rng):
+def _natural_han_alpha(a, rng, strength=1.0):
     """Smooth, bounded structural variation, preserving the glyph canvas."""
     h, w = a.shape
     if min(h, w) < 8 or not np.any(a > 0.3):
@@ -110,7 +110,7 @@ def _natural_han_alpha(a, rng):
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     u = xx / (w - 1) * 2 - 1
     v = yy / (h - 1) * 2 - 1
-    limit = min(1.5, max(0.25, min(h, w) * 0.028))
+    limit = min(2.5, max(0.25, min(h, w) * 0.045)) * strength
     dx = cv2.resize(np.array([[rng.uniform(-1, 1) for _ in range(3)]
                               for _ in range(2)], np.float32),
                     (w, h), interpolation=cv2.INTER_CUBIC)
@@ -122,7 +122,15 @@ def _natural_han_alpha(a, rng):
                  + v * rng.uniform(-0.35, 0.35), -1, 1)
     dy = np.clip(dy * 0.65 + v * rng.uniform(-0.45, 0.45)
                  + u * rng.uniform(-0.35, 0.35), -1, 1)
-    out = cv2.remap(a, xx + dx * edge * limit, yy + dy * edge * limit,
+    # Independently alter proportions and lean, rather than only ink opacity.
+    # Contract into the existing canvas so marks never spill into neighbours.
+    sx = 1 + rng.uniform(0.0, 0.08) * strength
+    sy = 1 + rng.uniform(0.0, 0.05) * strength
+    lean = rng.uniform(-0.045, 0.045) * strength
+    map_x = (xx - (w - 1) / 2) * sx + (w - 1) / 2
+    map_y = (yy - (h - 1) / 2) * sy + (h - 1) / 2
+    map_x += (yy - (h - 1) / 2) * lean
+    out = cv2.remap(a, map_x + dx * edge * limit, map_y + dy * edge * limit,
                     cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
                     borderValue=0)
     return np.clip(out * rng.uniform(0.96, 1.0), 0, 1)
@@ -316,7 +324,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
     """逐字符渲染一行文字，返回结束 x。y 为基线。"""
     cx = float(x)
     x0 = float(x)
-    slope = rng.uniform(-0.0012, 0.0012)      # 整行极轻微倾斜
+    slope = rng.uniform(-0.002, 0.002) if jitter else 0
 
     for ch in text:
         if ch == ' ':
@@ -368,9 +376,11 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
                 py = int(y + size * 0.82 - rz.max())            # 基线
         else:
             py = int(y)
-        yoff = (cx - x0) * slope + math.sin((cx - x0) / 300.0) * 0.35
-        paste(page, a, int(cx + rng.uniform(-0.35, 0.35)),
-              py + int(yoff) + int(rng.uniform(-0.4, 0.4)), color, weight)
+        yoff = (cx - x0) * slope + math.sin((cx - x0) / 180.0) * 0.65
+        # int(uniform(-0.4, 0.4)) was always zero: allow real sub-line drift.
+        drift = rng.uniform(-1.1, 1.1) if jitter else 0
+        paste(page, a, cx + (rng.uniform(-0.6, 0.6) if jitter else 0),
+              py + (yoff if jitter else 0) + drift, color, weight)
 
         if len(cz):
             ink = (cz.max() - cz.min() + 1) * char_gap

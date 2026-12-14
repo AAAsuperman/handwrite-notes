@@ -37,6 +37,14 @@ class NaturalGlyphTests(unittest.TestCase):
         b = char_alpha("解", 54, random.Random(2), jitter=False)
         np.testing.assert_array_equal(a, b)
 
+    def test_variation_changes_shape_after_opacity_is_removed(self):
+        # Threshold masks: an opacity-only change cannot satisfy this check.
+        rng = random.Random(42)
+        masks = [char_alpha('概', 84, rng) > 0.4 for _ in range(10)]
+        differences = [np.logical_xor(masks[0], m).sum() /
+                       np.logical_or(masks[0], m).sum() for m in masks[1:]]
+        self.assertGreater(float(np.median(differences)), 0.12)
+
     def test_small_blank_mask(self):
         a = np.zeros((5, 5), dtype=np.float32)
         np.testing.assert_array_equal(a, _natural_han_alpha(a, random.Random(21)))

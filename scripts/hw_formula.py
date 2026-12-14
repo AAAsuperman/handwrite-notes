@@ -93,8 +93,11 @@ def _vary_atom_mask(a, rng):
             continue
         top, bottom = int(rows[0]), int(rows[-1]) + 1
         glyph = tile[top:bottom]
-        vary = he._natural_mark_alpha if min(glyph.shape) < 8 else he._natural_han_alpha
-        out[top:bottom, left:right] = vary(glyph, rng)
+        if min(glyph.shape) < 8:
+            out[top:bottom, left:right] = he._natural_mark_alpha(glyph, rng)
+        else:
+            # Math anchors stay fixed; use less variation than body text.
+            out[top:bottom, left:right] = he._natural_han_alpha(glyph, rng, strength=0.55)
     return out
 
 
