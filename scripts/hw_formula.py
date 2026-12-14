@@ -5,7 +5,7 @@
 （直斜线 + 等宽细横线，线宽只有字母笔画的一半），一眼就假。
 这里把结构拆出来自己画 —— 根号一笔连写（小钩→斜下→斜上→横线略上扬且末端略超出）、
 分数线略带弧度且两端不等长、大括号随手一画，线宽和字母笔画一致。
-字符本身仍交给 mathtext + 手写英文字体，笔形不变。
+字符使用 mathtext + 手写字体，绘制时按墨迹片段生成轻微结构变化。
 
 支持：\\frac{}{}  \\sqrt{}  _  ^  \\sum/\\lim/\\prod 上下限  \\left( \\right)
       \\quad  \\mathrm{}  常用符号（\\Phi \\rho \\lambda \\varepsilon \\to \\infty
@@ -15,6 +15,7 @@ import io
 import math
 import random
 import re
+from contextvars import ContextVar
 
 import cv2
 import numpy as np
@@ -67,6 +68,40 @@ def _blit(a, x, y):
     big = cv2.resize(sub, ((x1 - x0) * SS, (y1 - y0) * SS),
                      interpolation=cv2.INTER_LINEAR)
     np.maximum(reg, big, out=reg)
+
+
+# Cached boxes retain only the source mask and metrics, never a randomized mask.
+# The active RNG belongs to one render; each drawing occurrence samples anew.
+_DRAW_VARIATION = ContextVar('_DRAW_VARIATION', default=None)
+
+
+def _vary_atom_mask(a, rng):
+    """Vary separated ink spans without changing layout or baseline.
+
+    Connected/touching glyphs remain together. Narrow marks are left intact.
+    No stroke extraction, rotation, or changes to the mathematical tokens.
+    """
+    if rng is None or min(a.shape) < 8:
+        return a
+    out = a.copy()
+    occupied = np.any(a > 0.03, axis=0)
+    edges = np.flatnonzero(np.diff(np.r_[False, occupied, False]))
+    for left, right in zip(edges[::2], edges[1::2]):
+        if right - left < 8:
+            continue
+        tile = a[:, left:right]
+        rows = np.flatnonzero(np.any(tile > 0.03, axis=1))
+        if len(rows) < 8:
+            continue
+        top, bottom = int(rows[0]), int(rows[-1]) + 1
+        out[top:bottom, left:right] = he._natural_han_alpha(
+            tile[top:bottom], rng)
+    return out
+
+
+def _blit_atom(a, x, y):
+    rng = _DRAW_VARIATION.get()
+    _blit(_vary_atom_mask(a, rng), x, y)
 
 
 def _poly(pts, w, rng, profile=None, strength=0.10):
@@ -147,7 +182,7 @@ def _cjk_atom(frag, size):
     """希腊字母/箭头 -> 用新叶念体字形（和正文同一套笔形），避免回退到印刷体。"""
     ch = _GREEK[frag.strip()]
     px = size * DPI / 72.0                      # mathtext 字号 pt -> 像素
-    a = he.char_alpha(ch, px, random.Random(1))
+    a = he.char_alpha(ch, px, random.Random(1), jitter=False)
     # 新叶念体的大写希腊字母/求和号偏宽，和 Kalam 数字放一起会顶到旁边 -> 横向收窄
     if ch in 'ΦΨΩΣΔΠΛΘΓ':
         a = cv2.resize(a, (max(2, int(a.shape[1] * 0.80)),
@@ -157,7 +192,7 @@ def _cjk_atom(frag, size):
     # 新叶念体按基线排：墨迹底在基线下 0.18*字号
     desc = px * 0.18
     asc = max(0.0, h - desc)
-    return Box(w, asc, desc, lambda x, y, a=a, asc=asc: _blit(a, x, y - asc))
+    return Box(w, asc, desc, lambda x, y, a=a, asc=asc: _blit_atom(a, x, y - asc))
 
 
 def _strip_garbage(body):
@@ -204,14 +239,14 @@ def _atom_plain(frag, size):
             boxes.append(_space(size * 0.25))
             continue
         try:
-            a = he.char_alpha(ch, px, random.Random(1))
+            a = he.char_alpha(ch, px, random.Random(1), jitter=False)
         except Exception:
             continue
         h, w = a.shape
         desc = px * 0.18
         asc = max(0.0, h - desc)
         boxes.append(Box(w, asc, desc,
-                         lambda x, y, a=a, asc=asc: _blit(a, x, y - asc)))
+                         lambda x, y, a=a, asc=asc: _blit_atom(a, x, y - asc)))
     b = _hbox(boxes, size, random.Random(1)) if boxes else _space(size * 0.3)
     _ATOM_CACHE[key] = b
     return b
@@ -265,7 +300,7 @@ def _atom(frag, size):
     hh, ww = a.shape
     asc = max(0.0, base)
     desc = max(0.0, hh - base)
-    b = Box(ww, asc, desc, lambda x, y, a=a, asc=asc: _blit(a, x, y - asc))
+    b = Box(ww, asc, desc, lambda x, y, a=a, asc=asc: _blit_atom(a, x, y - asc))
     _ATOM_CACHE[key] = b
     return b
 
@@ -731,9 +766,13 @@ def render_formula(tex, size, rng, warp=0.55):
     W = int(box.w + pad * 2)
     H = int(box.asc + box.desc + pad * 2)
     _CV[0] = _Cv(W, H)
-    box.draw(pad, pad + box.asc)
-    a = _CV[0].result()
-    _CV[0] = None
+    token = _DRAW_VARIATION.set(rng if warp else None)
+    try:
+        box.draw(pad, pad + box.asc)
+        a = _CV[0].result()
+    finally:
+        _DRAW_VARIATION.reset(token)
+        _CV[0] = None
     m = a > 0.10
     if m.any():
         ys = np.nonzero(m.any(1))[0]
