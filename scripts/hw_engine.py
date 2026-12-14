@@ -494,6 +494,32 @@ def _frac_to_inline(tex: str) -> str:
     return "".join(out)
 
 
+def erase_frame_lines(a, thr=0.55):
+    """把公式渲染结果里"贴边的长直线"（方框/表格线）抹掉，内容不动。"""
+    import numpy as np
+    if a is None or a.ndim != 2 or a.shape[0] < 8 or a.shape[1] < 8:
+        return a
+    out = a.copy()
+    h, w = out.shape
+    ink = out > 0.35
+
+    def row_cov(y):
+        return ink[y].sum() / float(w)
+
+    def col_cov(x):
+        return ink[:, x].sum() / float(h)
+
+    # 上下各扫 4 像素，找横线
+    for y in list(range(0, min(4, h))) + list(range(max(0, h - 4), h)):
+        if row_cov(y) > thr:
+            out[y, :] = 0.0
+    # 左右各扫 4 像素，找竖线
+    for x in list(range(0, min(4, w))) + list(range(max(0, w - 4), w)):
+        if col_cov(x) > thr:
+            out[:, x] = 0.0
+    return out
+
+
 def formula_alpha(tex, size, rng, warp=0.55):
     """LaTeX -> alpha。
 
@@ -514,7 +540,7 @@ def formula_alpha(tex, size, rng, warp=0.55):
             _sz = size * (1.38 if ('\\frac' in tex) else 1.02)   # 分式内部按 0.78 缩，外面要放大补回来
             a_stroke = stroke_tex_alpha(tex, _sz, _g, STROKE_HAND, STROKE_PEN)
             if a_stroke is not None:
-                return _np.clip(a_stroke, 0.0, 1.0)
+                return erase_frame_lines(_np.clip(a_stroke, 0.0, 1.0))
         except Exception:
             pass
     # 整行公式（含分式/求和）要按显示字号放大，行内才用 1.06
@@ -532,6 +558,7 @@ def formula_alpha(tex, size, rng, warp=0.55):
         scale = cap / float(a.shape[0])
         a = cv2.resize(a, (max(2, int(a.shape[1] * scale)), max(2, int(cap))),
                        interpolation=cv2.INTER_AREA)
+    a = erase_frame_lines(a)
     if not STROKE_MODE:
         return _warp_alpha(a, rng, amp=1.8)
     a = _warp_alpha(a, rng, amp=2.4)
