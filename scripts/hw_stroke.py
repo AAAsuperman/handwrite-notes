@@ -91,10 +91,14 @@ class Hand:
     adv_jit: float = 0.06        # 字距抖动
     squash: float = 1.0          # 汉字横向压扁
     warp: float = 0.028          # 字内低频形变
+    scale: float = 1.0           # 整字缩放（<1 更小）
 
 
 HANDS = {
     # 名字: (Hand 参数, 笔宽 em, 字宽比例)  —— 三种一起变，风格才拉得开
+    "玲珑":   (dict(size=0.012, rot=0.012, slant=0.055, slant_jit=0.012, base=0.014, dx=0.008,
+                   stroke_move=0.006, stroke_rot=0.022, stroke_scale=0.028, wobble=0.0035,
+                   adv_jit=0.030, warp=0.016, squash=0.94, scale=0.90), 0.030, 0.94),
     "工整":   (dict(size=0.008, rot=0.008, slant=0.015, slant_jit=0.008, base=0.008, dx=0.006,
                    stroke_move=0.004, stroke_rot=0.015, stroke_scale=0.020, wobble=0.002,
                    adv_jit=0.020, warp=0.010), 0.038, 1.00),
@@ -354,6 +358,7 @@ def render_char(ch: str, size_px: float, origin_xy: tuple[float, float],
     if not strokes:
         return None
 
+    size_px = size_px * hand.scale
     S = size_px * ss
     width = pen.width  # em
 
