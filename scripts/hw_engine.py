@@ -103,6 +103,21 @@ def draw_paper_pattern(page, pattern, color):
             draw.line((x, 0, x, page.height), fill=rule, width=1)
 
 
+def load_paper_image(path, w, h):
+    """用自己的纸张照片当背景：按页面宽度缩放，高度不够就纵向平铺。"""
+    from PIL import Image as _Image
+    src = _Image.open(path).convert("RGB")
+    scale = w / float(src.width)
+    sw, sh = max(2, int(round(src.width * scale))), max(2, int(round(src.height * scale)))
+    tile = src.resize((sw, sh), _Image.LANCZOS)
+    page = _Image.new("RGB", (w, h))
+    y = 0
+    while y < h:
+        page.paste(tile, (0, y))
+        y += sh
+    return page
+
+
 # ----------------------------- 字形 -----------------------------
 def _is_hanzi(ch):
     return '\u3400' <= ch <= '\u9fff'
@@ -441,7 +456,7 @@ class Handwriter:
     def __init__(self, page_w=1650, margin_l=120, margin_r=100, seed=21,
                  wrap_chars=26, cjk_font=None, ink=None, paper=None,
                  font_scale=1.0, line_gap=1.0, char_gap=1.0, paper_pattern="空白纸", weight=0, jitter=True,
-                 stroke=False, stroke_hand=None):
+                 stroke=False, stroke_hand=None, paper_image=None):
         self.page_w = page_w
         self.ml, self.mr = margin_l, margin_r
         self.maxw = page_w - margin_l - margin_r
@@ -451,6 +466,7 @@ class Handwriter:
         self.ink = ink or INK
         self.paper = paper or PAPER
         self.paper_pattern = paper_pattern
+        self.paper_image = paper_image or None
         self.weight = weight
         self.jitter = jitter
         global STROKE_MODE, STROKE_HAND, STROKE_PEN
@@ -528,9 +544,12 @@ class Handwriter:
             raise ValueError('长图超过 JPG 的高度限制。请开启长文分页或选择 PNG。')
         if self.page_w * height > 80_000_000:
             raise ValueError('单张图片过大。请开启长文分页，或将特长公式拆成多个公式块。')
-        page = make_paper(self.page_w, height, seed=self.seed, paper=self.paper)
-        if self.paper_pattern != '空白纸':
-            draw_paper_pattern(page, self.paper_pattern, self.paper)
+        if self.paper_image and os.path.isfile(self.paper_image):
+            page = load_paper_image(self.paper_image, self.page_w, height)
+        else:
+            page = make_paper(self.page_w, height, seed=self.seed, paper=self.paper)
+            if self.paper_pattern != '空白纸':
+                draw_paper_pattern(page, self.paper_pattern, self.paper)
         y = 70
         last_bottom = 0
         for kind, text, span in plan:

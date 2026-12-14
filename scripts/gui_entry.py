@@ -236,7 +236,8 @@ def make_writer(lines, seed=21, width=1650, wrap=26, style=None, *, source_spans
                         font_scale=st.get('font_scale', 1.0), line_gap=st.get('line_gap', 1.0),
                         char_gap=st.get('char_gap', 1.0), paper_pattern=st.get('pattern', '空白纸'),
                         weight=st.get('weight', 0), jitter=st.get('jitter', True),
-                        stroke=st.get('stroke', False), stroke_hand=st.get('stroke_hand', '标准'))
+                        stroke=st.get('stroke', False), stroke_hand=st.get('stroke_hand', '标准'),
+                        paper_image=st.get('paper_image'))
     for index, (kind, text) in enumerate(lines):
         writer.add(kind, text, source_span=source_spans[index] if source_spans is not None else None)
     return writer
@@ -391,6 +392,7 @@ class App:
         self.seed = tk.StringVar(value='21')
         self.jitter = tk.BooleanVar(value=True)
         self.stroke = tk.BooleanVar(value=False)   # 汉字走笔画引擎（每个字一笔一笔写）
+        self.paper_image_path = None                # 导入的纸张照片
         self.in_batch = False
         self.single_output = self.out.get()
         self.batch_output = str(Path.home())
@@ -504,6 +506,12 @@ class App:
         colors = tk.Frame(paper, bg=C_CARD)
         colors.pack(fill='x')
         self.paper_var, self.paper_combo = self._choice(colors, '纸色', [x[0] for x in PAPERS], PAPERS[0][0], 0, 0)
+        custom = tk.Frame(paper, bg=C_CARD)
+        custom.pack(fill='x', pady=(4, 0))
+        self.paper_image_label = tk.StringVar(value='未导入（用上面的纸色）')
+        ttk.Button(custom, text='导入纸张照片', command=self._pick_paper_image).pack(side='left')
+        ttk.Label(custom, textvariable=self.paper_image_label, style='Hint.TLabel').pack(side='left', padx=8)
+        ttk.Button(custom, text='清除', command=self._clear_paper_image).pack(side='left')
         self.ink_var, _ = self._choice(colors, '墨色', [x[0] for x in INKS], INKS[0][0], 1, 0)
 
         row = tk.Frame(output, bg=C_CARD)
@@ -852,6 +860,20 @@ class App:
         if path:
             self.out.set(path)
 
+    def _pick_paper_image(self):
+        from tkinter import filedialog
+        path = filedialog.askopenfilename(
+            title='选择纸张照片',
+            filetypes=[('图片', '*.jpg *.jpeg *.png *.webp *.bmp'), ('所有文件', '*.*')])
+        if not path:
+            return
+        self.paper_image_path = path
+        self.paper_image_label.set(Path(path).name)
+
+    def _clear_paper_image(self):
+        self.paper_image_path = None
+        self.paper_image_label.set('未导入（用上面的纸色）')
+
     def _style(self):
         def find(options, name):
             return next(option for option in options if option[0] == name)
@@ -865,6 +887,7 @@ class App:
             'jitter': self.jitter.get(),
             'stroke': self.stroke.get(),
             'stroke_hand': self.hand_var.get(),
+            'paper_image': self.paper_image_path,
             'font_scale': size[1],
             'line_gap': size[2] * find(SPACING, self.line_var.get())[1],
             'char_gap': size[3] * find(SPACING, self.space_var.get())[2],
