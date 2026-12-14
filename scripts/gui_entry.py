@@ -199,6 +199,13 @@ def parse_text(text, *, source_spans=None):
             lines.append(('m', s))
             i += 1
             continue
+        # 纯 ASCII 且带数学符号的行（如 2.X~P(2),y=3X-2）也按公式排，
+        # 否则同一页里它会走手写字体、和公式行风格不一致
+        if (not _HAN_RE.search(s) and len(s) > 2
+                and _re.search(r'[=~≈×÷±√∑∫^_<>]', s)):
+            lines.append(('f', '$' + s + '$'))
+            i += 1
+            continue
 
         is_latex = bool(_LATEX_CMD.search(s))
         in_env = '\\begin' in s or '\\end' in s

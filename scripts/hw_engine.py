@@ -278,7 +278,9 @@ def _sanitize_tex(tex: str) -> str:
     for k, v in trans.items():
         t = t.replace(k, v)
     # Unicode 希腊字母/运算符 -> 命令
+    # 注意：命令后面紧跟字母会被粘成一个非法命令（ρxy -> \rhoxy），必须补空格
     for k, v in GREEK_MAP.items():
+        t = re.sub(re.escape(k) + r"(?=[A-Za-z])", lambda m, _v=v: _v + " ", t)
         t = t.replace(k, v)
     # 函数名加反斜杠（没加的才加）
     for name in FUNC_NAMES:
@@ -602,6 +604,43 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.88, font_pat
     return cx
 
 
+def _split_tex(tex: str, max_chars: int):
+    """把过长的整行公式按顶层关系符折行（在 = + - 之前断开）。"""
+    body = tex.strip()
+    if body.startswith('$') and body.endswith('$'):
+        body = body[1:-1]
+    # 切点：顶层（不在花括号里）的 = + - 
+    cuts = []
+    depth = 0
+    for i, ch in enumerate(body):
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+        elif depth == 0 and ch in '=' and i > 0:
+            cuts.append(i)
+    pieces = []
+    last = 0
+    for c in cuts:
+        pieces.append(body[last:c].strip())
+        last = c
+    pieces.append(body[last:].strip())
+    pieces = [p for p in pieces if p]
+
+    # 贪心合并，每段不超过 max_chars
+    lines, cur = [], ''
+    for p in pieces:
+        cand = (cur + p) if cur else p
+        if cur and len(cand) > max_chars:
+            lines.append(cur)
+            cur = p
+        else:
+            cur = cand
+    if cur:
+        lines.append(cur)
+    return ['$' + x + '$' for x in lines]
+
+
 def wrap(text, n):
     """按语义断行：数字/角度数值/带下标算式不可拆；行尾不留孤立运算符。"""
     out, cur = [], ''
@@ -701,7 +740,12 @@ class Handwriter:
     def _plan(self):
         plan = []
         for (kind, text), span in zip(self.lines, self.source_spans):
-            if kind in ('f', 'gap', 'h'):
+            if kind == 'f':
+                # 太长就折行，别整行缩小
+                max_chars = max(16, int(self.wrap_chars * 0.95))
+                for chunk in _split_tex(text, max_chars):
+                    plan.append(('f', chunk, span))
+            elif kind in ('gap', 'h'):
                 plan.append((kind, text, span))
             elif kind == 't':
                 for seg in wrap(text, self.wrap_chars):
@@ -811,7 +855,7 @@ class Handwriter:
             # 整行公式
             a = _at_source(span, formula_alpha, text, self.fs['f'], rng, warp=0.55 if self.jitter else 0)
             if a.shape[1] > self.maxw:
-                s = self.maxw / a.shape[1]
+                s = max(0.72, self.maxw / a.shape[1])
                 a = cv2.resize(a, (self.maxw, max(2, int(a.shape[0] * s))),
                                interpolation=cv2.INTER_AREA)
             paste(page, a, self.ml + 6 + int(rng.uniform(-2, 2)),
