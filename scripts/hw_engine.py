@@ -585,7 +585,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
     return cx
 
 
-def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.37, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True):
+def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=0.88, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True):
     """行内混排：$...$ 走公式排版，其余逐字符手写。"""
     parts = text.split('$')
     cx = float(x)
@@ -656,7 +656,7 @@ class Handwriter:
       'gap' 空行
     """
 
-    FS = {'h': 56, 't': 54, 'm': 54, 'f': 21}
+    FS = {'h': 56, 't': 54, 'm': 54, 'f': 46}   # f 是整行公式，和正文接近（原来 21 太小）
     LH = {'h': 76, 't': 88, 'm': 88, 'f': 70, 'gap': 40}
 
     def __init__(self, page_w=1650, margin_l=120, margin_r=100, seed=21,

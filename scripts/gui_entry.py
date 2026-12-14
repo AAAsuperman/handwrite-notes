@@ -156,6 +156,11 @@ def _wrap_latex_in_mixed(source):
     return ''.join(parts)
 
 
+import re as _re
+
+_HAN_RE = _re.compile(r"[\u3400-\u9fff]")
+
+
 def parse_text(text, *, source_spans=None):
     """把用户直接输入的文字解析成 (kind, text) 列表。
 
@@ -184,7 +189,9 @@ def parse_text(text, *, source_spans=None):
             lines.append(('h', s[1:].strip()))
             i += 1
             continue
-        if s.startswith('$') and s.endswith('$') and len(s) > 2:
+        # 整行公式：必须正好一对 $，且不含汉字（含汉字说明是混排）
+        if (s.startswith('$') and s.endswith('$') and len(s) > 2
+                and s.count('$') == 2 and not _HAN_RE.search(s)):
             lines.append(('f', s))
             i += 1
             continue
