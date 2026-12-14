@@ -847,23 +847,155 @@ def font_math_alpha(tex: str, size: float, rng, font_path: str = None, jitter: b
     return np.clip(canvas[ys.min():ys.max() + 1, xs.min():xs.max() + 1], 0, 1)
 
 
+BIGOPS = {"sum": "∑", "prod": "∏", "int": "∫", "iint": "∬", "iiint": "∭", "oint": "∮"}
+ACCENTS = ("hat", "bar", "tilde", "vec")
+
+
+def _read_group(tex, i):
+    """读 {..} 分组或单字符，返回 (内容, 新位置)。"""
+    n = len(tex)
+    while i < n and tex[i] == " ":
+        i += 1
+    if i < n and tex[i] == "{":
+        depth, start = 0, i
+        while i < n:
+            if tex[i] == "{":
+                depth += 1
+            elif tex[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            i += 1
+        return tex[start + 1:i - 1], i
+    # 参数是命令（如 \hat\mu 里的 \mu）时，整条命令当一个参数
+    if i < n and tex[i] == "\\":
+        j = i + 1
+        while j < n and tex[j].isalpha():
+            j += 1
+        return tex[i:j], j
+    if i < n:
+        return tex[i], i + 1
+    return "", i
+
+
+def _tex_tokens2(tex):
+    """LaTeX -> token 列表：ch / frac / sqrt / accent / bigop。"""
+    toks = []
+    i, n = 0, len(tex)
+    while i < n:
+        c = tex[i]
+        if c == "\\":
+            j = i + 1
+            while j < n and tex[j].isalpha():
+                j += 1
+            name = tex[i + 1:j]
+            i = j
+            if name == "frac":
+                a, i = _read_group(tex, i)
+                b, i = _read_group(tex, i)
+                toks.append(("frac", a, b))
+            elif name == "sqrt":
+                a, i = _read_group(tex, i)
+                toks.append(("sqrt", a))
+            elif name in ACCENTS:
+                a, i = _read_group(tex, i)
+                toks.append(("accent", name, a))
+            elif name in BIGOPS:
+                sub = sup = ""
+                while i < n and tex[i] in "_^ ":
+                    if tex[i] == " ":
+                        i += 1
+                        continue
+                    kind = tex[i]
+                    i += 1
+                    grp, i = _read_group(tex, i)
+                    if kind == "_":
+                        sub = grp
+                    else:
+                        sup = grp
+                toks.append(("bigop", BIGOPS[name], sub, sup))
+            elif name in ("mathrm", "text", "mathbf"):
+                grp, i = _read_group(tex, i)
+                inner = _tex_tokens2(grp)
+                if inner is None:
+                    return None
+                toks.extend(inner)
+            elif name in ("left", "right", "displaystyle", "limits", "nolimits"):
+                pass
+            elif name in GREEK_TO_UNI:
+                toks.append(("ch", GREEK_TO_UNI[name], 0))
+            elif name in ("sin", "cos", "tan", "cot", "log", "ln", "exp", "max", "min", "cov", "var", "arcsin"):
+                for chx in name:
+                    toks.append(("ch", chx, 0))
+            elif name == "cdot":
+                toks.append(("ch", "·", 0))
+            elif name in ("dots", "ldots", "cdots"):
+                toks.append(("ch", "…", 0))
+            elif name == "times":
+                toks.append(("ch", "×", 0))
+            else:
+                return None
+            continue
+        if c in "^_":
+            i += 1
+            grp, i = _read_group(tex, i)
+            for chx in grp:
+                toks.append(("ch", chx, 1 if c == "^" else -1))
+            continue
+        if c in "{} ":
+            i += 1
+            continue
+        toks.append(("ch", c, 0))
+        i += 1
+    return toks
+
+
+def _accent_image(kind, body, size, rng):
+    """给字加帽子/横线/波浪/箭头（手画）。"""
+    import numpy as np
+    import hw_stroke as S
+    h, w = body.shape
+    pad = int(size * 0.34)
+    img = np.zeros((h + pad, w), np.float32)
+    S.blit(img, body, 0, pad)
+    top = pad - int(size * 0.06)
+    lw = max(2.0, size * 0.05)
+    if kind == "hat":
+        pts = [[w * 0.28, top], [w * 0.5, top - size * 0.14], [w * 0.72, top]]
+        S.stroke_line(img, pts, lw, rng)
+    elif kind == "bar":
+        S.stroke_line(img, [[w * 0.22, top - size * 0.06], [w * 0.78, top - size * 0.06]], lw, rng)
+    elif kind == "tilde":
+        pts = [[w * 0.22, top - size * 0.02], [w * 0.38, top - size * 0.10],
+               [w * 0.58, top - size * 0.02], [w * 0.76, top - size * 0.08]]
+        S.stroke_line(img, pts, lw, rng)
+    else:  # vec
+        S.stroke_line(img, [[w * 0.25, top - size * 0.04], [w * 0.75, top - size * 0.04]], lw, rng)
+        S.stroke_line(img, [[w * 0.66, top - size * 0.12], [w * 0.78, top - size * 0.05],
+                            [w * 0.66, top + size * 0.02]], lw, rng)
+    return img
+
+
 def stroke_tex_alpha(tex: str, size: float, rng, hand, pen, level=0):
-    """用笔画引擎排一个（可能含分式的）式子。返回 alpha 或 None。"""
+    """用笔画引擎排一个式子（分式/根号/重音/求和积分）。排不了返回 None。"""
     import numpy as np
     import hw_stroke as S
 
     body = tex.strip()
     if body.startswith('$') and body.endswith('$'):
         body = body[1:-1]
-    toks = _tex_tokens(body)
+    toks = _tex_tokens2(body)
     if not toks:
         return None
 
     small = size * (0.66 if level else 1.0)
-    items = []      # (贴图, 宽, 相对基线的顶边 y，负数在上方)
+    items = []      # (贴图, 宽, 相对基线的顶边 y)
 
     for t in toks:
-        if t[0] == 'frac':
+        kind = t[0]
+
+        if kind == 'frac':
             num = stroke_tex_alpha(t[1], size * 0.78, rng, hand, pen, level + 1)
             den = stroke_tex_alpha(t[2], size * 0.78, rng, hand, pen, level + 1)
             if num is None or den is None:
@@ -878,11 +1010,69 @@ def stroke_tex_alpha(tex: str, size: float, rng, hand, pen, level=0):
             bar_y = num.shape[0] + gap
             cv2.line(img, (int(size * 0.06), bar_y), (w - int(size * 0.06), bar_y), 1.0, bar)
             S.blit(img, den, (w - den.shape[1]) // 2, bar_y + bar + gap)
-            axis = size * 0.26                      # 数学轴线在基线上方
-            y_top = -(num.shape[0] + gap + bar // 2) + axis
-            items.append((img, w, y_top))
+            axis = size * 0.26
+            items.append((img, w + size * 0.10, -(num.shape[0] + gap + bar // 2) + axis))
             continue
 
+        if kind == 'sqrt':
+            inner = stroke_tex_alpha(t[1], size * 0.92, rng, hand, pen, level)
+            if inner is None:
+                return None
+            h, w = inner.shape
+            pad_l = int(size * 0.42)
+            img = np.zeros((h + int(size * 0.16), w + pad_l + 4), np.float32)
+            S.blit(img, inner, pad_l, int(size * 0.12))
+            top = int(size * 0.14)
+            lw = max(2.0, size * 0.05)
+            S.stroke_line(img, [[size * 0.04, h * 0.72], [size * 0.16, h * 0.80],
+                                [size * 0.30, h * 0.30], [size * 0.40, top]], lw, rng)
+            S.stroke_line(img, [[size * 0.40, top], [pad_l + w, top + 1]], lw, rng)
+            items.append((img, img.shape[1] + size * 0.10, 0.0))
+            continue
+
+        if kind == 'accent':
+            base = stroke_tex_alpha(t[2], small, rng, hand, pen, level)
+            if base is None:
+                return None
+            img = _accent_image(t[1], base, small, rng)
+            items.append((img, img.shape[1], -img.shape[0]))
+            continue
+
+        if kind == 'bigop':
+            glyph, sub, sup = t[1], t[2], t[3]
+            res = S.render_char(glyph, size * 1.30, (0, 0), rng, hand, pen)
+            if res is None:
+                return None
+            gimg, _ = res
+            parts = [gimg]
+            lim_sz = size * 0.52
+            if sub:
+                s1 = stroke_tex_alpha(sub, lim_sz, rng, hand, pen, level + 1)
+                if s1 is None:
+                    return None
+            else:
+                s1 = None
+            if sup:
+                s2 = stroke_tex_alpha(sup, lim_sz, rng, hand, pen, level + 1)
+                if s2 is None:
+                    return None
+            else:
+                s2 = None
+            w = max([gimg.shape[1]] + [x.shape[1] for x in (s1, s2) if x is not None])
+            hh = gimg.shape[0] + (s2.shape[0] if s2 is not None else 0) + (s1.shape[0] if s1 is not None else 0)
+            img = np.zeros((hh, w), np.float32)
+            y = 0
+            if s2 is not None:
+                S.blit(img, s2, (w - s2.shape[1]) // 2, y)
+                y += s2.shape[0]
+            S.blit(img, gimg, (w - gimg.shape[1]) // 2, y)
+            y += gimg.shape[0]
+            if s1 is not None:
+                S.blit(img, s1, (w - s1.shape[1]) // 2, y)
+            items.append((img, w + size * 0.12, -(img.shape[0])))
+            continue
+
+        # 普通字符
         ch, lv = t[1], t[2]
         sz = small * (0.60 if lv else 1.0)
         res = S.render_char(ch, sz, (0, 0), rng, hand, pen)
@@ -1110,7 +1300,7 @@ class Handwriter:
       'gap' 空行
     """
 
-    FS = {'h': 56, 't': 54, 'm': 54, 'f': 54}   # f 也是 54，真实字号由 _match_math_size 按实测比例换
+    FS = {'h': 56, 't': 54, 'm': 54, 'f': 64}   # 整行公式比正文大一档，分式才不显小   # f 也是 54，真实字号由 _match_math_size 按实测比例换
     LH = {'h': 76, 't': 88, 'm': 88, 'f': 70, 'gap': 40}
 
     def __init__(self, page_w=1650, margin_l=120, margin_r=100, seed=21,
@@ -1159,7 +1349,7 @@ class Handwriter:
         for (kind, text), span in zip(self.lines, self.source_spans):
             if kind == 'f':
                 # 太长就折行，别整行缩小
-                max_chars = max(24, int(self.wrap_chars * 1.9))
+                max_chars = max(40, int(self.wrap_chars * 3.4))   # 公式字符窄，别过早折行
                 for chunk in _split_tex(text, max_chars):
                     plan.append(('f', chunk, span))
             elif kind in ('gap', 'h'):
