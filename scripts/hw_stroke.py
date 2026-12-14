@@ -28,6 +28,13 @@ _CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.st
 _CDN = 'https://cdn.jsdelivr.net/npm/hanzi-writer-data@2.0.1/{ch}.json'
 
 
+def is_hanzi(ch: str) -> bool:
+    return "\u3400" <= ch <= "\u9fff"
+
+
+LATIN_FONT = "EMSTech"
+
+
 def _cache_path(ch: str) -> str:
     return os.path.join(_CACHE_DIR, '%s.json' % ch)
 
@@ -70,6 +77,87 @@ def medians_to_em(medians: Sequence[Sequence[Sequence[float]]]) -> list[list[lis
             out.append(pts)
     return out
 
+
+
+
+# ---------------------------------------------------------------- 拉丁字母 / 数字
+
+LATIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "latin")
+LATIN_K = 1.1          # 单线字体 1000 单位 -> em
+_LATIN_CACHE: dict[str, dict] = {}
+
+
+def _parse_svg_font(path: str) -> dict:
+    """解析 Hershey/EMS 单线字体 SVG：unicode -> {adv, strokes}（em 坐标，y 向上）。"""
+    import re
+    with io_open(path) as fh:
+        src = fh.read()
+    out = {}
+    pat = re.compile(r'<glyph\s+unicode="([^"]*)"[^>]*?horiz-adv-x="([\d.]+)"(?:[^>]*?d="([^"]*)")?')
+    for m in pat.finditer(src):
+        uni, adv, d = m.group(1), float(m.group(2)), (m.group(3) or "")
+        strokes, cur = [], None
+        for seg in re.finditer(r'([ML])\s*(-?[\d.]+)\s+(-?[\d.]+)', d):
+            px, py = float(seg.group(2)) * LATIN_K / 1000.0, -float(seg.group(3)) * LATIN_K / 1000.0
+            if seg.group(1) == "M":
+                cur = [[px, py]]
+                strokes.append(cur)
+            elif cur is not None:
+                cur.append([px, py])
+        strokes = [st for st in strokes if len(st) >= 1]
+        if strokes:
+            out[uni] = {"adv": adv / 1000.0 * LATIN_K, "strokes": strokes}
+    return out
+
+
+def io_open(path):
+    import builtins
+    return builtins.open(path, "r", encoding="utf-8")
+
+
+def load_latin(font: str = "EMSTech") -> dict:
+    if font not in _LATIN_CACHE:
+        path = os.path.join(LATIN_DIR, font + ".svg")
+        _LATIN_CACHE[font] = _parse_svg_font(path) if os.path.isfile(path) else {}
+    return _LATIN_CACHE[font]
+
+
+# ---------------------------------------------------------------- 补充符号（em，y 向上）
+
+def _circle(cx, cy, r, n=12):
+    import math as _m
+    return [[cx + r * _m.cos(2 * _m.pi * i / n), cy + r * _m.sin(2 * _m.pi * i / n)] for i in range(n + 1)]
+
+
+SYMBOLS = {
+    "×": {"adv": 0.55, "strokes": [[[0.12, -0.42], [0.43, -0.10]], [[0.43, -0.42], [0.12, -0.10]]]},
+    "·": {"adv": 0.28, "strokes": [[[0.13, -0.27], [0.16, -0.24], [0.13, -0.27]]]},
+    "−": {"adv": 0.62, "strokes": [[[0.08, -0.27], [0.54, -0.27]]]},
+    "±": {"adv": 0.60, "strokes": [[[0.08, -0.43], [0.52, -0.43]], [[0.30, -0.63], [0.30, -0.24]], [[0.10, -0.17], [0.50, -0.17]]]},
+    "≈": {"adv": 0.62, "strokes": [[[0.08, -0.33], [0.18, -0.40], [0.30, -0.35], [0.42, -0.29], [0.54, -0.36]],
+                                   [[0.08, -0.15], [0.18, -0.22], [0.30, -0.17], [0.42, -0.11], [0.54, -0.18]]]},
+    "∞": {"adv": 0.78, "strokes": [[[0.38, -0.27], [0.28, -0.40], [0.14, -0.42], [0.06, -0.28], [0.14, -0.13],
+                                     [0.28, -0.15], [0.38, -0.27], [0.48, -0.40], [0.62, -0.42], [0.70, -0.28],
+                                     [0.62, -0.13], [0.48, -0.15], [0.38, -0.27]]]},
+    "√": {"adv": 0.70, "strokes": [[[0.02, -0.38], [0.14, -0.44], [0.30, -0.02], [0.66, -0.95]]]},
+    "′": {"adv": 0.20, "strokes": [[[0.14, -0.72], [0.07, -0.50]]]},
+    "″": {"adv": 0.34, "strokes": [[[0.12, -0.72], [0.06, -0.50]], [[0.26, -0.72], [0.20, -0.50]]]},
+    "°": {"adv": 0.40, "strokes": [_circle(0.20, -0.62, 0.085)]},
+    "δ": {"adv": 0.52, "strokes": [[[0.30, -0.60], [0.22, -0.58], [0.17, -0.48], [0.18, -0.36], [0.24, -0.26],
+                                     [0.33, -0.14], [0.35, -0.05], [0.28, 0.0], [0.16, -0.01], [0.07, -0.10],
+                                     [0.07, -0.24], [0.15, -0.33], [0.26, -0.34]],
+                                    [[0.17, -0.40], [0.10, -0.44]]]},
+    "γ": {"adv": 0.50, "strokes": [[[0.05, -0.32], [0.12, -0.17], [0.20, -0.03], [0.29, -0.15], [0.36, -0.32]],
+                                    [[0.36, -0.32], [0.34, 0.02], [0.28, 0.13], [0.19, 0.11]]]},
+    "η": {"adv": 0.52, "strokes": [[[0.10, -0.34], [0.09, 0.03]],
+                                    [[0.10, -0.22], [0.18, -0.32], [0.29, -0.31], [0.34, -0.18], [0.34, 0.03], [0.30, 0.14]]]},
+    "Σ": {"adv": 0.66, "strokes": [[[0.60, -0.62], [0.07, -0.62], [0.40, -0.31], [0.07, 0.0], [0.60, 0.0]]]},
+    "∑": {"adv": 0.66, "strokes": [[[0.60, -0.62], [0.07, -0.62], [0.40, -0.31], [0.07, 0.0], [0.60, 0.0]]]},
+    "∫": {"adv": 0.42, "strokes": [[[0.36, -0.74], [0.28, -0.68], [0.26, -0.52], [0.28, -0.18], [0.30, 0.12],
+                                     [0.26, 0.25], [0.18, 0.27], [0.12, 0.21]]]},
+    "∂": {"adv": 0.50, "strokes": [[[0.34, -0.52], [0.26, -0.60], [0.15, -0.55], [0.10, -0.38], [0.13, -0.16],
+                                     [0.24, -0.01], [0.36, -0.06], [0.40, -0.22], [0.38, -0.40], [0.30, -0.50]]]},
+}
 
 # ---------------------------------------------------------------- 手写参数
 
@@ -348,10 +436,18 @@ def render_char(ch: str, size_px: float, origin_xy: tuple[float, float],
                 rng: np.random.Generator, hand: Hand, pen: Pen,
                 ss: int = 3) -> tuple[np.ndarray, float] | None:
     """把一个字画到 alpha 图里。返回 (alpha, 步进像素)；取不到笔画数据返回 None。"""
-    medians = load_medians(ch)
-    if not medians:
-        return None
-    em = medians_to_em(medians)
+    em = None
+    adv_em = None
+    if is_hanzi(ch):
+        medians = load_medians(ch)
+        if medians:
+            em = medians_to_em(medians)
+        adv_em = HZ_ADV
+    if em is None:
+        glyph = load_latin(LATIN_FONT).get(ch) or SYMBOLS.get(ch)
+        if glyph:
+            em = [[[p[0], p[1]] for p in st] for st in glyph["strokes"] if len(st) >= 1]
+            adv_em = glyph["adv"]
     if not em:
         return None
     strokes = write_glyph(em, rng, hand)
@@ -379,7 +475,7 @@ def render_char(ch: str, size_px: float, origin_xy: tuple[float, float],
 
     import cv2
     small = cv2.resize(canvas, (max(2, W // ss), max(2, H // ss)), interpolation=cv2.INTER_AREA)
-    return np.clip(small, 0, 1), HZ_ADV * size_px
+    return np.clip(small, 0, 1), (adv_em or HZ_ADV) * size_px
 
 
 def cv2fill(canvas: np.ndarray, pts: np.ndarray) -> None:

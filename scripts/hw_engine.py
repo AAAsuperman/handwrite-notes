@@ -128,7 +128,7 @@ def char_alpha(ch, size, rng, mild=False, path=FONT_CJK, jitter=True):
     STROKE_MODE 打开时，汉字改走笔画中线渲染（每笔单独抖动 + 笔压），
     字形不再来自字体文件；ASCII 与公式保持原路线。
     """
-    if STROKE_MODE and not ch.isascii() and _is_hanzi(ch):
+    if STROKE_MODE:
         a = _stroke_alpha(ch, size, rng)
         if a is not None:
             return a
