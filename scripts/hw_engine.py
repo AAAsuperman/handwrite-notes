@@ -737,13 +737,18 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=1.18, font_pat
         if not part:
             continue
         if i % 2 == 1:
-            # 行内公式：用同一套字体逐字排（步进按字体度量，字距紧），
-            # 字形家族和正文一致；排不了再回退 mathtext
+            # 行内公式：笔画模式先用笔画排版（和正文同一支笔），失败再用同族字体
             a = None
-            try:
-                a = font_math_alpha(part, size * 1.0, rng, font_path=font_path, jitter=jitter)
-            except Exception:
-                a = None
+            if STROKE_MODE:
+                try:
+                    a = stroke_math_alpha(part, size * 1.02, rng, STROKE_HAND, STROKE_PEN)
+                except Exception:
+                    a = None
+            if a is None:
+                try:
+                    a = font_math_alpha(part, size * 1.0, rng, font_path=font_path, jitter=jitter)
+                except Exception:
+                    a = None
             if a is None:
                 a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng, warp=0.55 if jitter else 0)
             paste(page, a, int(cx), int(y + size * 0.30 - a.shape[0] * 0.55), color, weight)
@@ -984,6 +989,8 @@ def _tex_tokens2(tex):
                 toks.extend(inner)
             elif name in ("left", "right", "displaystyle", "limits", "nolimits"):
                 pass
+            elif name in ("quad", "qquad", ",", ";", ":", "!", " ", ""):
+                toks.append(("ch", " ", 0))
             elif name in GREEK_TO_UNI:
                 toks.append(("ch", GREEK_TO_UNI[name], 0))
             elif name in ("sin", "cos", "tan", "cot", "log", "ln", "exp", "max", "min", "cov", "var", "arcsin"):
@@ -1142,6 +1149,9 @@ def stroke_tex_alpha(tex: str, size: float, rng, hand, pen, level=0):
 
         # 普通字符
         ch, lv = t[1], t[2]
+        if ch.strip() == "":
+            items.append((np.zeros((1, max(2, int(size * 0.30))), np.float32), size * 0.30, 0.0))
+            continue
         sz = small * (0.60 if lv else 1.0)
         res = S.render_char(ch, sz, (0, 0), rng, hand, pen)
         if res is None:
