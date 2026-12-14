@@ -44,6 +44,10 @@ FONTS = [
     ('华阳手写体（圆润）', 'HuaYangHand.ttf'),
     ('神韵英子楷书（端正）', 'ShenYunKai.ttf'),
     ('霞鹜漫黑（清爽黑体）', 'LXGWManHei.ttf'),
+    ('云烟（实验风格）', 'YunYan.ttf'),
+    ('志莽行书（实验风格）', 'ZhiMangXing.ttf'),
+    ('悠哉（实验风格）', 'YouZaiHand.ttf'),
+    ('霞鹜文楷（实验风格）', 'LXGWWenKai.ttf'),
 ]
 # (显示名, 字号倍数, 行距倍数, 字距倍数)
 SIZES = [
@@ -342,7 +346,9 @@ class App:
         self.issues = []
         self.editor_update = None
         self.preview_folder = tempfile.TemporaryDirectory(prefix='handwrite-preview-')
-        self.font_paths = {label.split('（')[0]: Path(_font_dir(), file) for label, file in FONTS}
+        self.font_paths = {label.split('（')[0]: Path(_font_dir(), file)
+                           for label, file in FONTS
+                           if Path(_font_dir(), file).is_file()}
 
         root.title('手写笔记生成器')
         root.geometry(f'{min(1320, root.winfo_screenwidth() - 48)}x{min(830, root.winfo_screenheight() - 105)}')
@@ -476,7 +482,7 @@ class App:
         self.seed_entry = ttk.Entry(effect_fields, textvariable=self.seed, width=8)
         self.seed_entry.grid(row=2, column=3, sticky='ew')
         self.weight_var, _ = self._choice(effect_fields, '粗细', ('细', '适中', '粗'), '适中', 3, 0)
-        ttk.Checkbutton(effect_fields, text='字形微抖', variable=self.jitter).grid(
+        ttk.Checkbutton(effect_fields, text='自然字形变化', variable=self.jitter).grid(
             row=3, column=2, columnspan=2, sticky='w', padx=(5, 0))
 
         paper = self._card(options, '纸张与背景')
