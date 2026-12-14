@@ -379,8 +379,28 @@ class App:
         self.nb = ttk.Notebook(workspace)
         output = self._card(workspace, '输出设置')
         output.pack(side='bottom', fill='x', pady=(8, 0))
-        options = tk.Frame(workspace, bg=C_BG, width=345)
-        options.pack(side='right', fill='y', padx=(12, 0))
+        # 右侧选项面板：内容比窗口高时可以滚
+        options_holder = tk.Frame(workspace, bg=C_BG, width=356)
+        options_holder.pack(side='right', fill='y', padx=(12, 0))
+        options_holder.pack_propagate(False)
+
+        opt_canvas = tk.Canvas(options_holder, bg=C_BG, highlightthickness=0, width=336)
+        opt_bar = ttk.Scrollbar(options_holder, orient='vertical', command=opt_canvas.yview)
+        opt_canvas.configure(yscrollcommand=opt_bar.set)
+        opt_bar.pack(side='right', fill='y')
+        opt_canvas.pack(side='left', fill='both', expand=True)
+
+        options = tk.Frame(opt_canvas, bg=C_BG)
+        opt_window = opt_canvas.create_window((0, 0), window=options, anchor='nw')
+        options.bind('<Configure>', lambda e: opt_canvas.configure(scrollregion=opt_canvas.bbox('all')))
+        opt_canvas.bind('<Configure>', lambda e: opt_canvas.itemconfigure(opt_window, width=e.width))
+
+        def _opt_wheel(event):
+            opt_canvas.yview_scroll(int(-event.delta / 120), 'units')
+
+        opt_canvas.bind('<Enter>', lambda e: opt_canvas.bind_all('<MouseWheel>', _opt_wheel))
+        opt_canvas.bind('<Leave>', lambda e: opt_canvas.unbind_all('<MouseWheel>'))
+
         self.nb.pack(side='left', fill='both', expand=True)
         direct, spec, batch = (tk.Frame(self.nb, bg=C_CARD, padx=12, pady=9) for _ in range(3))
         for tab, title in ((direct, '直接写字'), (spec, 'spec 文件'), (batch, '批量生成')):
