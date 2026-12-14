@@ -294,11 +294,13 @@ def _mathtext_alpha(tex, size):
     from matplotlib.mathtext import MathTextParser
     from matplotlib.font_manager import FontProperties
     _init_mathtext()
-    body = _sanitize_tex(tex)
+    body = "$" + _sanitize_tex(tex).strip("$") + "$"
     dpi = 100
     parser = MathTextParser('agg')
     try:
-        width, height, depth, _, image = parser.parse(body, dpi=dpi, prop=FontProperties(size=size))
+        res = parser.parse(body, dpi=dpi, prop=FontProperties(size=size))
+        # matplotlib >= 3.9 返回 4 个值（width, height, depth, image），更早是 5 个
+        image = res[-1]
     except Exception:
         return None
     a = np.asarray(image, dtype=np.float32) / 255.0
@@ -410,9 +412,15 @@ def formula_alpha(tex, size, rng, warp=0.55):
         # TeX 解析失败（命令不支持等）：退回逐字符渲染，保证有输出
         import hw_formula
         return hw_formula.render_formula(tex, size, rng, warp=warp)
+    # 竖式分式层数一多，整块会撑得比正文大很多 —— 按高度封顶
+    import cv2
+    cap = size * (2.15 if STROKE_MODE else 2.45)
+    if a.shape[0] > cap:
+        scale = cap / float(a.shape[0])
+        a = cv2.resize(a, (max(2, int(a.shape[1] * scale)), max(2, int(cap))),
+                       interpolation=cv2.INTER_AREA)
     if not STROKE_MODE:
         return a
-    import cv2
     out = np.clip(np.clip(a, 0.0, 1.0) ** 1.75, 0.0, 1.0)
     h, w = out.shape
     return cv2.resize(out, (max(2, int(w * 0.94)), max(2, int(h * 0.94))),
