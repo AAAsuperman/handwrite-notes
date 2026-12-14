@@ -662,7 +662,15 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=1.18, font_pat
         if not part:
             continue
         if i % 2 == 1:
-            a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng, warp=0.55 if jitter else 0)
+            a = None
+            if STROKE_MODE:
+                try:
+                    import hw_stroke as _S
+                    a = stroke_math_alpha(part, size * math_scale, rng, STROKE_HAND, STROKE_PEN)
+                except Exception:
+                    a = None
+            if a is None:
+                a = formula_alpha('$' + part + '$', max(8, int(size * math_scale)), rng, warp=0.55 if jitter else 0)
             # 行内公式单独看偏细，和汉字的笔画厚度差太多 —— 加粗一点再贴
             a = np.clip(np.asarray(a, dtype=np.float32), 0.0, 1.0) ** 0.72
             paste(page, a, int(cx), int(y + size * 0.30 - a.shape[0] * 0.55), color, weight)
@@ -708,6 +716,121 @@ def _split_tex(tex: str, max_chars: int):
     if cur:
         lines.append(cur)
     return ['$' + x + '$' for x in lines]
+
+
+GREEK_TO_UNI = {
+    'alpha': 'α', 'beta': 'β', 'gamma': 'γ', 'delta': 'δ', 'epsilon': 'ε', 'eta': 'η',
+    'theta': 'θ', 'lambda': 'λ', 'mu': 'μ', 'pi': 'π', 'rho': 'ρ', 'sigma': 'σ',
+    'tau': 'τ', 'phi': 'φ', 'omega': 'ω', 'Delta': 'Δ', 'Sigma': 'Σ', 'Omega': 'Ω',
+}
+COMPLEX_CMDS = ('\\frac', '\\sqrt', '\\iint', '\\iiint', '\\int', '\\sum',
+                '\\prod', '\\lim', '\\begin', '\\left', '\\right', '\\matrix')
+
+
+def stroke_math_alpha(tex: str, size: float, rng, hand, pen):
+    """把简单 LaTeX 式子用笔画引擎画出来。复杂结构返回 None 交给 mathtext。"""
+    import numpy as np
+    import hw_stroke as S
+
+    body = tex.strip()
+    if body.startswith('$') and body.endswith('$'):
+        body = body[1:-1]
+    for cmd in COMPLEX_CMDS:
+        if cmd in body:
+            return None
+
+    # 拆成 (字符, 升降) —— 上下标记 -1/+1
+    units = []
+    i, n = 0, len(body)
+    level = 0
+    while i < n:
+        c = body[i]
+        if c == '\\':
+            j = i + 1
+            while j < n and body[j].isalpha():
+                j += 1
+            name = body[i + 1:j]
+            if name in GREEK_TO_UNI:
+                units.append((GREEK_TO_UNI[name], level))
+            elif name in ('sin', 'cos', 'tan', 'log', 'ln', 'exp', 'max', 'min', 'cov'):
+                for chx in name:
+                    units.append((chx, level))
+            elif name in ('left', 'right', 'mathrm', 'text', 'cdot', 'times'):
+                if name == 'cdot':
+                    units.append(('·', level))
+                elif name == 'times':
+                    units.append(('×', level))
+            i = j
+            continue
+        if c in '^_':
+            i += 1
+            if i < n and body[i] == '{':
+                depth, start = 0, i
+                while i < n:
+                    if body[i] == '{':
+                        depth += 1
+                    elif body[i] == '}':
+                        depth -= 1
+                        if depth == 0:
+                            i += 1
+                            break
+                    i += 1
+                grp = body[start + 1:i - 1]
+            else:
+                grp = body[i]
+                i += 1
+            for chx in grp:
+                units.append((chx, 1 if c == '^' else -1))
+            continue
+        if c in '{}':
+            i += 1
+            continue
+        if c == ' ':
+            i += 1
+            continue
+        units.append((c, level))
+        i += 1
+
+    if not units:
+        return None
+
+    small = size * 0.62
+    # 先量尺寸
+    widths, heights = [], []
+    for ch, lv in units:
+        sz = small if lv else size
+        adv = S.glyph_advance(ch, sz)
+        if adv is None:
+            return None
+        widths.append(adv)
+        heights.append(sz)
+    total_w = int(sum(widths)) + 4
+    asc = max(heights) * 0.86 + size * 0.34
+    desc = max(heights) * 0.24 + size * 0.20
+    H = int(asc + desc)
+    canvas = np.zeros((H, total_w), np.float32)
+    baseline = asc
+
+    x = 0.0
+    for (ch, lv), w in zip(units, widths):
+        sz = small if lv else size
+        dy = 0.0
+        if lv > 0:
+            dy = -size * 0.36
+        elif lv < 0:
+            dy = size * 0.20
+        res = S.render_char(ch, sz, (x, baseline + dy), rng, hand, pen)
+        if res is None:
+            return None
+        alpha, adv = res
+        S.blit(canvas, alpha, int(x), int(baseline + dy - alpha.shape[0]))
+        x += adv
+
+    m = canvas > 0.04
+    if not m.any():
+        return None
+    ys, xs = np.nonzero(m)
+    return np.clip(canvas[ys.min():ys.max() + 1, xs.min():xs.max() + 1], 0, 1)
 
 
 def _wrap_mixed(text: str, limit: int):
