@@ -5,7 +5,7 @@
 
 ## 下载（Windows 免安装）
 
-**[⬇ 最新版 v2.4.5 exe](https://github.com/AAAsuperman/handwrite-notes/releases/download/v2.4.5/HandwriteNotes-v2.4.5-win-x64.exe)**  ·  [源码包](https://github.com/AAAsuperman/handwrite-notes/releases/download/v2.4.5/HandwriteNotes-v2.4.5-source.zip)  ·  [Releases 页面](https://github.com/AAAsuperman/handwrite-notes/releases)
+**[⬇ 最新版 v2.9.17 exe](https://github.com/AAAsuperman/handwrite-notes/releases/download/v2.9.17/HandwriteNotes-v2.9.17-win-x64.exe)**  ·  [源码包](https://github.com/AAAsuperman/handwrite-notes/releases/download/v2.9.17/HandwriteNotes-v2.9.17-source.zip)  ·  [Releases 页面](https://github.com/AAAsuperman/handwrite-notes/releases)
 
 双击直接运行，不需要安装 Python；完全离线、不联网、不注册、不需要 API / token。
 
@@ -17,8 +17,11 @@
 - **9 种手写字体** + 8 种风格（玲珑 / 工整 / 标准 / 自然 / 行书 / 松散 / 潦草 / 瘦长 / 扁圆）
 - **纸张**：横线 / 方格 / 空白 / 点阵，也可以**导入自己的纸张照片**并自动对齐横线
 - **同字变化**：关闭 / 标准 / 明显 / 很强
-- **预览窗口**：启动最大化、适应宽度、50%~150% 缩放、Ctrl+滚轮、双击放大
-- **导出**：单张 / 导出全部 / 生成记录 / 每次换种子
+- **现代三栏界面**：正文编辑 / 导入模板 / 批量生成，浅色 / 深色 / 跟随系统主题
+- **纸面预览**：内嵌预览，适应宽度 / 整页 / 50%~150%，滚轮缩放、拖动平移、自动预览
+- **高 DPI 自适应**：系统 200% 缩放下界面整体放大，最大化后三栏比例不变
+- **长文分页与批量生成**：长笔记按 A4 自动分页；多个 UTF-8 TXT 可一次导出
+- **导出**：单张 / 分页 / 批量 / 生成记录 / 每次换种子
 
 ## 快速开始（从源码跑）
 
@@ -41,8 +44,9 @@ pip install pillow numpy opencv-python matplotlib fonttools
 python scripts/gui_entry.py
 ```
 
-- 「直接写字（推荐）」：文本框里直接打字/粘贴，每行一句，点「生成图片」出图
-- 「spec 文件（高级）」：用 `.py`/`.json` 内容清单精确控制每行排版，可一键生成模板
+- 「正文编辑」：左侧直接打字/粘贴（支持 `# 标题`、`$...$` 公式），点「导出图片」或「预览效果」出图
+- 「导入模板」：用 `.py`/`.json` 内容清单精确控制每行排版，可一键生成模板
+- 「批量生成」：选择多个 UTF-8 TXT，一次导出到指定文件夹
 - 完全离线、不联网、不注册、不要任何 API / token
 
 中文里夹 LaTeX 命令也能正常写，例如 `⑤【高数｜麦克劳林 \ln(1+x)】`、
@@ -54,14 +58,12 @@ python scripts/gui_entry.py
 （或执行下面这条命令）：
 
 ```bash
-pyinstaller --noconfirm --onefile --name handwrite-notes-gui --noconsole \
-  --add-data "fonts;fonts" --add-data "examples;examples" \
-  --hidden-import tkinter --hidden-import ttk --hidden-import fontTools.ttLib \
-  scripts/gui_entry.py
+python -m pip install -r requirements.txt pyinstaller
+python -m PyInstaller --noconfirm --clean HandwriteNotes.spec
 ```
 
-生成的 `dist/handwrite-notes-gui.exe` 拷给别人双击即可用，免装 Python。
-Windows 下 `--add-data` 用分号 `;` 分隔；Linux/macOS 用冒号 `:`。
+生成的 `dist/HandwriteNotes-v2.9.17-win-x64.exe` 拷给别人双击即可用，免装 Python。
+打包只收录界面使用的字体和图标，并省去 OpenCV 的视频插件。
 
 详细操作见 `GUI使用说明.txt`。
 
@@ -114,7 +116,7 @@ scripts/
   hw_engine.py            # 字形/纸张/逐字符排版
   hw_formula.py           # 手绘公式排版器（根号/分式/大括号/上下标）
   ocr_client.py           # 可选：外部 OCR 接口（GUI 不依赖，可不用）
-fonts/                    # 手写字体（GUI 里可切换 5 种中文字体）
+fonts/                    # 手写字体（GUI 里可切换 9 种中文字体）
   XinYeNianTi.ttf         # 默认行书
   QingYeHand.ttf          # 清秀
   HuaYangHand.ttf         # 圆润
@@ -175,4 +177,4 @@ python -m pip install -r requirements.txt pyinstaller
 python -m unittest discover -s tests -v
 ```
 
-输出为 `dist/HandwriteNotes-win-x64.exe`。打包只收录界面使用的字体和图标，并省去 OpenCV 的视频插件。旧版可从 GitHub Releases 的 `v2.0.1-gui` 下载。
+输出为 `dist/HandwriteNotes-v2.9.17-win-x64.exe`。打包只收录界面使用的字体和图标，并省去 OpenCV 的视频插件。旧版可从 [GitHub Releases](https://github.com/AAAsuperman/handwrite-notes/releases) 下载。

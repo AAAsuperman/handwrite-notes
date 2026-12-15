@@ -7,6 +7,6 @@ if "%~1"=="" (
     "%~1" -m PyInstaller --noconfirm --clean HandwriteNotes.spec
 )
 set "build_exit=%errorlevel%"
-if "%build_exit%"=="0" echo Built dist\HandwriteNotes-win-x64.exe
+if "%build_exit%"=="0" echo Built dist\HandwriteNotes-v2.9.17-win-x64.exe
 popd
 exit /b %build_exit%

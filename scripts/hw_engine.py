@@ -309,6 +309,81 @@ def normalize_overline(text):
     return text
 
 
+def _read_tex_arg(s: str, i: int):
+    """Read one TeX argument: a balanced {group}, a \\command, or one char."""
+    n = len(s)
+    while i < n and s[i].isspace():
+        i += 1
+    if i >= n:
+        return None, i
+    if s[i] == '{':
+        depth = 0
+        start = i
+        while i < n:
+            ch = s[i]
+            if ch == '\\' and i + 1 < n:
+                i += 2
+                continue
+            if ch == '{':
+                depth += 1
+            elif ch == '}':
+                depth -= 1
+                if depth == 0:
+                    return s[start:i + 1], i + 1
+            i += 1
+        return None, i
+    if s[i] == '\\':
+        start = i
+        i += 1
+        if i < n and s[i].isalpha():
+            while i < n and s[i].isalpha():
+                i += 1
+        elif i < n:
+            i += 1
+        return s[start:i], i
+    return s[i], i + 1
+
+
+def _unwrap_tex_arg(arg: str) -> str:
+    arg = arg.strip()
+    if len(arg) >= 2 and arg[0] == '{' and arg[-1] == '}':
+        return arg[1:-1]
+    return arg
+
+
+def _normalize_frac_args(tex: str) -> str:
+    """Brace unbraced frac arguments and fold \\dfrac/\\tfrac to \\frac.
+
+    matplotlib's mathtext mis-sizes shorthand such as \\frac1\\lambda (the
+    numerator comes out full size), so normalise before layout.  Nested
+    fractions are handled recursively.
+    """
+    import re
+    pattern = re.compile(r'\\(frac|dfrac|tfrac)(?![A-Za-z])')
+    out = []
+    i, n = 0, len(tex)
+    while i < n:
+        if tex[i] == '\\':
+            if i + 1 < n and tex[i + 1] == '\\':
+                out.append('\\\\')
+                i += 2
+                continue
+            match = pattern.match(tex, i)
+            if match:
+                first, j = _read_tex_arg(tex, match.end())
+                if first is not None:
+                    second, k = _read_tex_arg(tex, j)
+                    if second is not None:
+                        def inner(arg):
+                            return _normalize_frac_args(_unwrap_tex_arg(arg))
+                        out.append('\\frac{' + inner(first) + '}{' + inner(second) + '}')
+                        i = k
+                        continue
+        out.append(tex[i])
+        i += 1
+    return ''.join(out)
+
+
 def _sanitize_tex(tex: str) -> str:
     """把用户手写的 TeX 变成 matplotlib 认的写法。"""
     import re
@@ -318,7 +393,8 @@ def _sanitize_tex(tex: str) -> str:
     t = _strip_box_cmds(t)
     # 全角 -> 半角
     trans = {"（": "(", "）": ")", "，": ",", "：": ":", "＝": "=", "＋": "+",
-             "－": "-", "／": "/", "　": " "}
+             "－": "-", "／": "/", "　": " ", "。": ".", "；": ";",
+             "！": "!", "？": "?", "、": ",", "…": "..."}
     for k, v in trans.items():
         t = t.replace(k, v)
     # Unicode 希腊字母/运算符 -> 命令
@@ -329,8 +405,9 @@ def _sanitize_tex(tex: str) -> str:
     # 函数名加反斜杠（没加的才加）
     for name in FUNC_NAMES:
         t = re.sub(r"(?<![\\a-zA-Z])" + name + r"(?![a-zA-Z])", lambda m: "\\" + m.group(0), t)
-    # rac 后面没花括号的简单参数（rac ab -> rac{a}{b}）
-    t = re.sub(r"\\frac\s*([A-Za-z0-9])\s*([A-Za-z0-9])", r"\\frac{\1}{\2}", t)
+    # 分数参数统一补花括号（含 \frac1\lambda 这种省略写法），避免 mathtext
+    # 把未加括号的分子排成正文大小。
+    t = _normalize_frac_args(t)
     return t
 
 
@@ -546,12 +623,12 @@ def _vary_math_marks(alpha, generator, strength, size):
         x, y, w, h, area = map(int, stats[label])
         if area < 5 or max(w, h) > size * 1.65:
             continue
-        if w > 3 * h:
+        if w > 2.5 * h:
             # Only vary short horizontal strokes when they form an equals sign.
             key = (x, w)
             previous = bars.get(key)
             bars[key] = (label, y, h)
-            if not previous or w > size or not 1.4*h < y-previous[1] < .85*w:
+            if not previous or w > size or not 1.05*h < y-previous[1] < .85*w:
                 continue
             first, top, thickness = previous
             if abs(thickness-h) > 1:
@@ -563,34 +640,34 @@ def _vary_math_marks(alpha, generator, strength, size):
             if h < .24*size or w < 3:
                 continue
             ids = (label,)
-        left, right = max(0,x-1), min(width,x+w+1)
-        top, bottom = max(0,y-1), min(height,y+h+1)
-        region = np.s_[top:bottom, left:right]
+        # Keep the original layout box. Map each mark within it in one pass.
+        region = np.s_[y:y+h, x:x+w]
         local = labels[region]
-        mask = np.isin(local, ids)
-        if np.any((local != 0) & ~mask):
+        if np.any((local != 0) & ~np.isin(local, ids)):
             continue
         tile = alpha[region]
         yy, xx = np.indices(tile.shape, dtype=np.float32)
-        u = (xx - (x-left) - (w-1)/2) * (2/max(w,1))
-        v = (yy - (y-top) - (h-1)/2) * (2/max(h,1))
-        lean, bow, tilt, pressure = generator.uniform(-1,1,4)
-        amount = min(1.45, strength) * min(1.2, size/42)
-        dx = (lean*.78*v + bow*.58*(1-v*v)) * amount
-        dy = (tilt*.52*u + bow*.24*(1-u*u)) * amount
+        cx, cy = (w-1)/2, (h-1)/2
+        u, v = (xx-cx)/max(cx,1), (yy-cy)/max(cy,1)
+        lean, bow, tilt, pressure, stretch = generator.uniform(-1, 1, 5)
+        amount = min(1.4, strength) * min(1., size/30)
         if len(ids) == 2:
-            dx = lean*.45*u*amount
-        warped = cv2.remap(tile, (xx+dx).astype(np.float32), (yy+dy).astype(np.float32), cv2.INTER_LINEAR,
-                           borderMode=cv2.BORDER_REPLICATE)
-        # 大字形（X、Φ、括号）再加一点旋转/缩放，光靠曲率看不出差别
-        if max(w, h) > 0.5 * size:
-            ang = generator.uniform(-5.5, 5.5) * amount
-            sc = 1.0 + generator.uniform(-0.09, 0.09) * amount
-            cx, cy = (x - left) + w / 2.0, (y - top) + h / 2.0
-            M = cv2.getRotationMatrix2D((cx, cy), ang, sc)
-            warped = cv2.warpAffine(warped, M, (tile.shape[1], tile.shape[0]),
-                                    flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-        result[region] = np.clip(warped * (1 + .065*pressure*amount), 0, 1)
+            # Both lines share the same slope, length and curvature.
+            dy = (tilt*.025*w*u + bow*.015*w*(1-u*u))*amount
+            dx = u*(.018+.018*stretch)*w*amount
+        elif h > 1.6*w:
+            dx = (lean*.047*h*v + bow*.105*w*(1-v*v))*amount
+            dy = v*(.016+.016*stretch)*h*amount
+        else:
+            dx = (lean*.067*w*v + bow*.055*w*(1-v*v))*amount
+            dy = (tilt*.052*h*u + stretch*.047*h*(1-u*u))*amount
+        # Keep the endpoints inside tight glyph bounds, including superscripts.
+        if len(ids) != 2:
+            dx *= np.clip((1-np.abs(u))*3.5,0,1)
+        dy *= np.clip((1-np.abs(v))*3.5,0,1)
+        warped = cv2.remap(tile, (xx+dx).astype('f'), (yy+dy).astype('f'),
+                           cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+        result[region] = np.clip(warped * (1 + .09*pressure*amount), 0, 1)
     return result
 
 
@@ -609,10 +686,13 @@ def _pen_math(a, rng, strength, size):
     scale = min(1.5, size/42)*strength
     # Protect thin radical roofs and fraction bars from disappearing.
     ink = cv2.dilate(a,cv2.getStructuringElement(cv2.MORPH_CROSS,(3,3)))
-    pressure = np.clip((.10+.09*field(13))*scale,0,.74)
+    pressure = np.clip((.045+.04*field(13))*scale,0,.74)
     a = a+(ink-a)*pressure
     dx = (.82*field(23)+.18*field(7))*scale
     dy = (.68*field(32)+.17*field(9))*scale
+    # Carry the pen gently along a continuous baseline across longer expressions.
+    if w > 3*size:
+        dy += field(max(2, round(size*3))) * scale * 1.1
     taper = np.clip(np.minimum.reduce([xx,yy,w-1-xx,h-1-yy])/4,0,1)
     return np.clip(cv2.remap(a,xx+dx*taper,yy+dy*taper,cv2.INTER_CUBIC),0,1)
 
@@ -626,18 +706,27 @@ def formula_alpha(tex, size, rng, warp=0.55):
     """
     import numpy as np
     tex = normalize_overline(tex)
+    tex = _normalize_frac_args(tex)
     if FRAC_STYLE == "横式":
         try:
             tex = _frac_to_inline(tex)
         except Exception:
             pass
     _is_matrix = "matrix" in tex
-    if STROKE_MODE and (_is_matrix or not any(c in tex for c in "\\^_")):
+    if _is_matrix or (STROKE_MODE and not any(c in tex for c in "\\^_")):
         try:
             import numpy as _np
             _g = _np.random.default_rng(int(rng.random() * 2_000_000_000))
             _sz = size * 0.94
-            a_stroke = stroke_tex_alpha(tex, _sz, _g, STROKE_HAND, STROKE_PEN)
+            if _is_matrix:
+                import hw_stroke as strokes
+                tex = _re_mod.sub(r"\\begin\{([bp]?matrix)\}(.*?)\\end\{\1\}",
+                                  lambda m: chr(92)+m[1]+"{"+m[2]+"}", tex, flags=_re_mod.S)
+                hand = STROKE_HAND if STROKE_MODE else strokes.Hand()
+                pen = STROKE_PEN if STROKE_MODE else strokes.Pen()
+            else:
+                hand, pen = STROKE_HAND, STROKE_PEN
+            a_stroke = stroke_tex_alpha(tex, _sz, _g, hand, pen)
             if a_stroke is not None:
                 return _np.clip(a_stroke, 0.0, 1.0)
         except Exception:
@@ -689,7 +778,7 @@ def formula_alpha(tex, size, rng, warp=0.55):
         # Reduce the heavy stems in the math font without thinning short accents.
         core = cv2.erode(a,cv2.getStructuringElement(cv2.MORPH_CROSS,(3,3)))
         thick = cv2.dilate(core,np.ones((3,3),np.uint8))
-        a = a-(a-core)*thick*.42
+        a = a-(a-core)*thick*.69
     return _pen_math(a, rng, warp/0.55, size)
 
 
@@ -822,8 +911,9 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
             continue
         if ch in BRACKET:
             # 新叶念体的括号字形是极小的短撇（半角也一样），单独看像逗号
-            # -> 括号改用手写英文字体的字形，视觉高度和汉字对齐
-            a = char_alpha(ch, size * 1.02, rng, mild=True, path=FONT_MATH, jitter=jitter)
+            # -> 括号改用手写英文字体的字形；该字形原本比汉字高一头，
+            # 收到 0.86 倍视觉高度才和汉字齐平，笔触也不会显得过粗。
+            a = char_alpha(ch, size * 0.86, rng, mild=True, path=FONT_MATH, jitter=jitter)
         rz, cz = _rows_cols(a)
         if len(rz):
             if is_dms:
@@ -838,7 +928,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
             py = int(y)
         yoff = (cx - x0) * slope + math.sin((cx - x0) / 300.0) * 0.35
         paste(page, a, int(cx + rng.uniform(-0.35, 0.35)),
-              py + int(yoff) + int(rng.uniform(-0.4, 0.4)), color, weight)
+              py + int(yoff) + round(rng.uniform(-.95, .95)) if jitter else py, color, weight)
 
         if len(cz):
             ink = (cz.max() - cz.min() + 1) * char_gap
@@ -847,7 +937,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
             elif ch.isascii() or ch in CENTER or ch in LOW:
                 cx += ink + size * 0.025
             else:
-                cx += ink + size * 0.075 + rng.uniform(-0.35, 0.45)
+                cx += ink + size * 0.108 + rng.uniform(-0.55, 0.7)
         else:
             cx += size * 0.6 * char_gap
     return cx
@@ -869,7 +959,7 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=1.18, font_pat
                 plain = _mathtext_alpha('$'+part.replace(r'\bar','')+'$',_match_math_size(round(size*.94)*1.05))
                 if plain is not None:
                     shift = max(0,a.shape[0]-plain.shape[0])*.48
-            paste(page, a, int(cx), int(y+size*.34-a.shape[0]*.50-shift), color, weight)
+            paste(page, a, int(cx), int(y+size*.415-a.shape[0]*.50-shift), color, weight)
             cx += a.shape[1] + size * 0.14
         else:
             cx = draw_line(page, int(cx), y, part, size, rng, color, font_path=font_path, char_gap=char_gap,
@@ -1590,6 +1680,8 @@ class Handwriter:
             STROKE_PEN = _hs.Pen(width=_pen_w * _w)
             _hs.VARIANT = float(stroke_variant)
         self.fs = {k: max(8, int(round(v * font_scale))) for k, v in self.FS.items()}
+        self.fixed_height = None
+        self.max_rows = None
         self.line_gap = line_gap
         self.char_gap = char_gap
         self.lines = []
@@ -1645,7 +1737,9 @@ class Handwriter:
         used = 220
         plan = self._plan()
         for row, height in zip(plan, self._row_heights(plan)):
-            if page and used + height > page_height:
+            if self.fixed_height and height + 220 > page_height:
+                raise ValueError('纸张高度不足，请增大纸张高度或减小字号。')
+            if page and (used + height > page_height or (self.max_rows and len(page) >= self.max_rows)):
                 groups.append(page)
                 page, used = [], 220
             if page or row[0] != 'gap':
@@ -1660,7 +1754,7 @@ class Handwriter:
         if plan is None:
             plan = self._plan()
         g = self.line_gap
-        height = 220 + sum(self._row_heights(plan))
+        height = self.fixed_height or 220 + sum(self._row_heights(plan))
         if os.path.splitext(out_path)[1].lower() in {'.jpg', '.jpeg'} and height > 65000:
             raise ValueError('长图超过 JPG 的高度限制。请开启长文分页或选择 PNG。')
         if self.page_w * height > 80_000_000:
@@ -1669,10 +1763,10 @@ class Handwriter:
             from PIL import Image as _Im
             with _Im.open(self.paper_image) as _src:
                 img_h = int(round(_src.height * self.page_w / float(_src.width)))
-            height = max(height, img_h)
+            height = self.fixed_height or max(height, img_h)
             page = load_paper_image(self.paper_image, self.page_w, height)
             rules = detect_rules(page)
-            if rules:
+            if rules and not self.fixed_height:
                 self.paper_rules = rules
                 # 线距换算成行距倍数，并让第一行压在首线上
                 want = rules[1]
@@ -1725,12 +1819,13 @@ class Handwriter:
                 a = cv2.resize(a, (self.maxw, max(2, int(a.shape[0] * s))),
                                interpolation=cv2.INTER_AREA)
             paste(page, a, self.ml + 6 + int(rng.uniform(-2, 2)),
-                  y + int(rng.uniform(-2, 2)), color=self.ink)
+                  y + int(rng.uniform(-2, 2)), color=self.ink, weight=self.weight)
             last_bottom = y + a.shape[0]
             y = last_bottom + int(26 * g) + rng.uniform(-0.8, 0.8)
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        options = {'dpi': (self.dpi,self.dpi)} if self.fixed_height else {}
         if os.path.splitext(out_path)[1].lower() == '.png':
-            page.save(out_path, 'PNG')
+            page.save(out_path, 'PNG', **options)
         else:
-            page.save(out_path, 'JPEG', quality=95, subsampling=0)
+            page.save(out_path, 'JPEG', quality=95, subsampling=0, **options)
         return page.size

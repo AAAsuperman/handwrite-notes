@@ -1,11 +1,7 @@
 from pathlib import Path
 
 root = Path(SPECPATH)
-fonts = [
-    "HWKalam.ttf", "XinYeNianTi.ttf", "QingYeHand.ttf",
-    "HuaYangHand.ttf", "ShenYunKai.ttf", "LXGWManHei.ttf",
-    "YouZaiHand.ttf", "YunYan.ttf", "ZhiMangXing.ttf", "LXGWWenKai.ttf",
-]
+fonts = sorted(f.name for f in (root/'fonts').glob('*.ttf'))
 assets = [(str(root / "fonts" / file), "fonts") for file in fonts]
 assets += [(str(root / folder), folder) for folder in ("assets", "examples")]
 # 笔画引擎的预热缓存（没有也能跑，首次会联网取字形）
@@ -26,6 +22,6 @@ binaries = [item for item in a.binaries if "opencv_videoio_ffmpeg" not in item[0
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, binaries, a.datas, [],
-    name="HandwriteNotes-win-x64", console=False, upx=False,
-    icon=str(root / "assets" / "feather.ico"),
+    name="HandwriteNotes-v2.9.17-win-x64", console=False,manifest=str(root/'assets/dpi.manifest'), upx=False,
+    icon=str(root / "assets" / "feather-hidpi.ico"),
 )
