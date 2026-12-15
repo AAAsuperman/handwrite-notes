@@ -109,15 +109,41 @@ def _repair_latex(s):
     return s
 
 
+_MATRIX_RE = re.compile(r"\\begin\{((?:p|b|v|B|V)?matrix)\}(.*?)\\end\{\1\}", re.S)
+
+
+def _protect_matrices(s):
+    """把 matrix 环境换成占位符，避免后面的 \\ 与 & 被全局清洗掉。"""
+    store = []
+
+    def repl(m):
+        kind, body = m.group(1), m.group(2)
+        store.append((kind, body))
+        return "@@MATRIX%d@@" % (len(store) - 1)
+
+    s = _MATRIX_RE.sub(repl, s)
+    return s, store
+
+
+def _restore_matrices(s, store):
+    for i, (kind, body) in enumerate(store):
+        body = _re.sub(r"\s*\n\s*", " ", body)     # 压成单行，否则会被按行拆散
+        body = _re.sub(r"[ \t]+", " ", body).strip()
+        s = s.replace("@@MATRIX%d@@" % i, "\\" + kind + "{" + body + "}")
+    return s
+
+
 def _normalize_latex(s):
     """把常见 LaTeX 写法转成引擎能认的形式（含逆推修复）。"""
     s = _repair_latex(s)
+    s, _matrix_store = _protect_matrices(s)
     s = s.replace('\\dfrac', '\\frac').replace('\\tfrac', '\\frac').replace('\\text', '\\mathrm')
     for cmd in ('big', 'Big', 'bigg', 'Bigg', 'bigl', 'bigr', 'Bigl', 'Bigr', 'biggl', 'biggr'):
         s = s.replace('\\' + cmd, '')
     s = s.replace('\\\\', ' ').replace('&', ' ')
     s = re.sub(r'\\(begin|end)\{[^}]*\}', '', s)
     s = s.replace('\\ ', ' ')
+    s = _restore_matrices(s, _matrix_store)
     return s.strip()
 
 
@@ -190,6 +216,7 @@ def _unwrap_cmd(s: str, cmd: str) -> str:
 def _clean_display_tex(s: str) -> list:
     """整理显示公式：去掉 boxed/aligned 外壳、拆成多行 TeX。"""
     s = s.strip()
+    s, _mtx_store = _protect_matrices(s)      # matrix 里也有 \\ 和 &，先保护起来
     s = _unwrap_cmd(s, "boxed")
     s = _re.sub(r"\\begin\{(aligned|aligned\*|gathered|split|array)\}(\{[^}]*\})?", "", s)
     s = _re.sub(r"\\end\{(aligned|aligned\*|gathered|split|array)\}", "", s)
@@ -206,7 +233,9 @@ def _clean_display_tex(s: str) -> list:
         r = r.strip()
         if r:
             out.extend(_row_to_lines(r))
-    return out or ["$" + s.strip() + "$"]
+    if not out:
+        out = ["$" + s.strip() + "$"]
+    return [_restore_matrices(x, _mtx_store) for x in out]
 
 
 def _row_to_lines(row: str) -> list:
@@ -527,7 +556,7 @@ class App:
         self.preview_folder = tempfile.TemporaryDirectory(prefix='handwrite-preview-')
         self.font_paths = {label.split('（')[0]: Path(_font_dir(), file) for label, file in FONTS}
 
-        root.title('手迹工坊  2.4.4')
+        root.title('手迹工坊  2.4.5')
         root.geometry(f'{min(1320, root.winfo_screenwidth() - 48)}x{min(830, root.winfo_screenheight() - 105)}')
         root.minsize(990, 620)
         root.configure(bg=C_BG)

@@ -631,7 +631,8 @@ def formula_alpha(tex, size, rng, warp=0.55):
             tex = _frac_to_inline(tex)
         except Exception:
             pass
-    if STROKE_MODE and not any(c in tex for c in "\\^_"):
+    _is_matrix = "matrix" in tex
+    if STROKE_MODE and (_is_matrix or not any(c in tex for c in "\\^_")):
         try:
             import numpy as _np
             _g = _np.random.default_rng(int(rng.random() * 2_000_000_000))
@@ -1081,6 +1082,13 @@ def _tex_tokens2(tex):
             elif name == "sqrt":
                 a, i = _read_group(tex, i)
                 toks.append(("sqrt", a))
+            elif name in ("pmatrix", "bmatrix", "vmatrix", "Bmatrix", "Vmatrix", "matrix"):
+                body, i = _read_group(tex, i)
+                rows = [[c.strip() for c in r.split("&")] for r in body.split("\\\\")]
+                rows = [r for r in rows if any(c for c in r)]
+                if not rows:
+                    return None
+                toks.append(("matrix", rows, name))
             elif name in ACCENTS:
                 a, i = _read_group(tex, i)
                 toks.append(("accent", name, a))
@@ -1228,6 +1236,58 @@ def stroke_tex_alpha(tex: str, size: float, rng, hand, pen, level=0):
                 return None
             img = _accent_image(t[1], base, small, rng)
             items.append((img, img.shape[1], -img.shape[0]))
+            continue
+
+        if kind == 'matrix':
+            rows, env = t[1], t[2]
+            cell_sz = size * 0.80
+            grid = []
+            for r in rows:
+                row_imgs = []
+                for c in r:
+                    img = stroke_tex_alpha(c, cell_sz, rng, hand, pen, level + 1) if c else None
+                    row_imgs.append(img)
+                grid.append(row_imgs)
+            ncol = max(len(r) for r in grid)
+            col_w = [0] * ncol
+            row_h = []
+            for r in grid:
+                hmax = 0
+                for j, img in enumerate(r):
+                    if img is None:
+                        continue
+                    col_w[j] = max(col_w[j], img.shape[1])
+                    hmax = max(hmax, img.shape[0])
+                row_h.append(hmax or int(cell_sz * 0.6))
+            gap_x, gap_y = int(size * 0.42), int(size * 0.30)
+            W = sum(col_w) + gap_x * (ncol - 1)
+            H = sum(row_h) + gap_y * (len(grid) - 1)
+            pad_b = int(size * 0.50) if env in ("pmatrix", "bmatrix", "vmatrix", "Bmatrix", "Vmatrix") else 0
+            img = np.zeros((H + 2, W + pad_b * 2 + 4), np.float32)
+            y = 0
+            for r, hh in zip(grid, row_h):
+                x = pad_b
+                for j, im2 in enumerate(r):
+                    if im2 is not None:
+                        yy = y + (hh - im2.shape[0]) // 2
+                        S.blit(img, im2, x + (col_w[j] - im2.shape[1]) // 2, yy)
+                    x += col_w[j] + gap_x
+                y += hh + gap_y
+            # 左右括号/竖线
+            lx, rx = 2, img.shape[1] - 3
+            if env in ("bmatrix", "vmatrix"):
+                S.stroke_line(img, [[lx + size * 0.16, 0], [lx, 0], [lx, H], [lx + size * 0.16, H]],
+                              max(2.0, size * 0.05), rng)
+                S.stroke_line(img, [[rx - size * 0.16, 0], [rx, 0], [rx, H], [rx - size * 0.16, H]],
+                              max(2.0, size * 0.05), rng)
+            elif env == "pmatrix":
+                S.stroke_line(img, [[lx + size * 0.30, 0], [lx + size * 0.10, H * 0.25], [lx + size * 0.05, H * 0.5],
+                                    [lx + size * 0.10, H * 0.75], [lx + size * 0.30, H]],
+                              max(2.0, size * 0.05), rng)
+                S.stroke_line(img, [[rx - size * 0.30, 0], [rx - size * 0.10, H * 0.25], [rx - size * 0.05, H * 0.5],
+                                    [rx - size * 0.10, H * 0.75], [rx - size * 0.30, H]],
+                              max(2.0, size * 0.05), rng)
+            items.append((img, img.shape[1], -(img.shape[0])))
             continue
 
         if kind == 'bigop':
