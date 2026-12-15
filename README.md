@@ -1,13 +1,29 @@
-# handwrite-notes
+# 手迹工坊 HandwriteNotes
 
-生成"真人手写风格"的学习笔记图片（中文 / 公式 / 符号）。看着舒服、清晰不假。
+把文字 / LaTeX 渲染成「真人手写风格」的学习笔记图片（中文 · 公式 · 符号）。
+笔画级手写引擎：同一个字每次出现都略有不同，公式也用同一支笔写。
 
-把文字内容渲染成一张像真人一笔一写的中性笔手写笔记 JPG。
+## 下载（Windows 免安装）
 
-## 快速开始
+**[⬇ 最新版 v2.4.5 exe](https://github.com/AAAsuperman/handwrite-notes/releases/download/v2.4.5/HandwriteNotes-v2.4.5-win-x64.exe)**  ·  [源码包](https://github.com/AAAsuperman/handwrite-notes/releases/download/v2.4.5/HandwriteNotes-v2.4.5-source.zip)  ·  [Releases 页面](https://github.com/AAAsuperman/handwrite-notes/releases)
+
+双击直接运行，不需要安装 Python；完全离线、不联网、不注册、不需要 API / token。
+
+## 功能
+
+- **笔画手写**：汉字按笔画中线逐笔渲染（笔压 / 倾斜 / 弧度 / 每字不同）
+- **公式笔画化**：`\frac` `\sum` `\int` `\sqrt` `\hat` `\bmatrix` … 和正文同一支笔
+- **LaTeX 方言**：`\[ \]`、`\( \)`、`aligned`、`boxed`、`operatorname`、Markdown 表格 `|---|`
+- **9 种手写字体** + 8 种风格（玲珑 / 工整 / 标准 / 自然 / 行书 / 松散 / 潦草 / 瘦长 / 扁圆）
+- **纸张**：横线 / 方格 / 空白 / 点阵，也可以**导入自己的纸张照片**并自动对齐横线
+- **同字变化**：关闭 / 标准 / 明显 / 很强
+- **预览窗口**：启动最大化、适应宽度、50%~150% 缩放、Ctrl+滚轮、双击放大
+- **导出**：单张 / 导出全部 / 生成记录 / 每次换种子
+
+## 快速开始（从源码跑）
 
 ```bash
-git clone https://github.com/<你的用户名>/handwrite-notes.git
+git clone https://github.com/AAAsuperman/handwrite-notes.git
 cd handwrite-notes
 pip install pillow numpy opencv-python matplotlib fonttools
 
@@ -25,9 +41,8 @@ pip install pillow numpy opencv-python matplotlib fonttools
 python scripts/gui_entry.py
 ```
 
-- 「直接写字（推荐）」：文本框里直接打字/粘贴，每行一句，点「生成图片」出 JPG
+- 「直接写字（推荐）」：文本框里直接打字/粘贴，每行一句，点「生成图片」出图
 - 「spec 文件（高级）」：用 `.py`/`.json` 内容清单精确控制每行排版，可一键生成模板
-- 样式选项：5 种手写字体、字号、间距、纸张、墨色
 - 完全离线、不联网、不注册、不要任何 API / token
 
 中文里夹 LaTeX 命令也能正常写，例如 `⑤【高数｜麦克劳林 \ln(1+x)】`、
