@@ -7,12 +7,77 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from gui_entry import App, export_images, make_writer, parse_text, scan_garbage
 
 
+class ParagraphLayout(unittest.TestCase):
+    def test_markdown_table_draws_grid_and_preserves_formula_cells(self):
+        note = (
+            '根据正弦函数的周期性，依次代入：\n'
+            r'| \\(X=k\\) | 1 | 2 | 3 | 4 | 5 | 6 | ... |' '\n'
+            '| --------- | - | - | -- | - | - | - | --- |\n'
+            r'| \\(Y\\) | 1 | 0 | -1 | 0 | 1 | 0 | ... |'
+        )
+        spans = []
+        lines = parse_text(note, source_spans=spans)
+        self.assertEqual(lines[1], ('table', ('$X=k$', '1', '2', '3', '4', '5', '6', '...')))
+        self.assertEqual(lines[2], ('table', ('$Y$', '1', '0', '-1', '0', '1', '0', '...')))
+        self.assertEqual(spans, [(1, 1), (2, 2), (4, 4)])
+        writer = make_writer(lines, width=900, wrap=12, source_spans=spans)
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp, '数据表.png')
+            export_images(writer, target, paginate=True, replace=True)
+            with Image.open(target) as image:
+                grid_rows = [
+                    y for y in range(image.height)
+                    if all(image.getpixel((x, y)) == writer.ink for x in range(120, 801, 20))
+                ]
+                self.assertIn(writer._table_row_height(), {
+                    b - a for a, b in zip(grid_rows, grid_rows[1:])
+                } | {
+                    b - a for a, b in zip(grid_rows, grid_rows[2:])
+                })
+
+    def test_template_keeps_indentation_and_aligns_only_wrapped_rows(self):
+        content = '牛顿环实验测量球面的曲率半径'
+        lines = parse_text(' 　\t' + content + '\n　正文 $x=1$，继续书写实验报告。')
+        self.assertEqual(lines[0], ('t', ' 　\t' + content))
+        self.assertEqual(lines[1][0], 'm')
+        self.assertTrue(lines[1][1].startswith('　正文'))
+        with tempfile.TemporaryDirectory() as temp:
+            background = Path(temp, 'template.png')
+            Image.new('RGB', (900, 600), 'white').save(background)
+            style = {'paper_image': str(background), 'jitter': False}
+            writer = make_writer(lines[:1], width=900, wrap=10, style=style)
+            plan = writer._plan()
+            self.assertEqual([row[3] for row in plan], [True, False])
+            self.assertEqual(''.join(row[1] for row in plan), lines[0][1])
+
+            def ink_bounds(name, rows):
+                output = Path(temp, name)
+                writer.render(str(output), plan=rows)
+                with Image.open(output) as image:
+                    return image.convert('L').crop((0, 0, 900, 155)).point(
+                        lambda value: 255 if value < 128 else 0
+                    ).getbbox()
+
+            kind, text, span, _ = plan[0]
+            aligned = ink_bounds('aligned.png', plan)
+            natural = ink_bounds('natural.png', [(kind, text, span, False), plan[1]])
+            unindented = ink_bounds('unindented.png', [(kind, text.lstrip(), span, False), plan[1]])
+            self.assertEqual(aligned[0], natural[0])
+            self.assertGreater(aligned[2], natural[2])
+            self.assertLessEqual(aligned[2] - natural[2],
+                                 round((len(text.strip()) - 1) * writer.fs['t'] * 0.10))
+            self.assertGreater(natural[0], unindented[0])
+
+
 class DesktopWorkflow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        app_data = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(app_data.cleanup)
         cls.root = tk.Tk()
         cls.root.withdraw()
-        cls.app = App(cls.root)
+        with patch.dict('os.environ', {'LOCALAPPDATA': app_data.name}):
+            cls.app = App(cls.root)
         cls.root.update()
 
     @classmethod
@@ -42,19 +107,28 @@ class DesktopWorkflow(unittest.TestCase):
 
     def test_png_preview_and_jpg_output(self):
         app = self.app
+        self.addCleanup(app.live.set, app.live.get())
+        app.live.set(False)
+        self.wait_render()
         app.nb.select(0)
         self.root.update()
         app.fill_demo()
         app.pattern.set('方格纸')
         app.weight_var.set('粗')
         app.jitter.set(False)
+        self.addCleanup(app.wrap_var.set, app.wrap_var.get())
+        old_key = app.current_key()
+        app.wrap_var.set('20')
+        self.assertNotEqual(app.current_key(), old_key)
         with tempfile.TemporaryDirectory() as temp, patch('gui_entry.messagebox.showerror') as error:
             for fmt, signature in [('PNG','PNG'), ('JPG','JPEG')]:
                 app.kind.set(fmt)
                 target = Path(temp, '笔记.' + fmt.lower())
                 app.out.set(str(target))
-                app.go()
-                self.wait_render()
+                with patch('gui_entry.make_writer', wraps=make_writer) as writer:
+                    app.go()
+                    self.wait_render()
+                    self.assertEqual(writer.call_args.kwargs['wrap'], 20)
                 error.assert_not_called()
                 with Image.open(target) as image:
                     self.assertEqual(image.format, signature)

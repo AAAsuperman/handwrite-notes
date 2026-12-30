@@ -867,7 +867,7 @@ def _pick_font(ch, path):
     return None
 
 
-def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True):
+def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True, place=paste):
     """逐字符渲染一行文字，返回结束 x。y 为基线。"""
     cx = float(x)
     x0 = float(x)
@@ -876,6 +876,9 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
     for ch in text:
         if ch == ' ':
             cx += size * 0.17
+            continue
+        if ch == '\t':
+            cx += size * 0.68
             continue
         if ch == '　':
             cx += size * 1.0
@@ -898,7 +901,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
                            interpolation=cv2.INTER_AREA)
             rz, cz = _rows_cols(a)
             py = int(y + (size * 0.90 - rz.max()) if len(rz) else y + size * 0.6)
-            paste(page, a, int(cx + rng.uniform(-0.3, 0.3)), py, color, weight)
+            place(page, a, int(cx + rng.uniform(-0.3, 0.3)), py, color, weight)
             cx += a.shape[1] + size * 0.02
             continue
 
@@ -927,7 +930,7 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
         else:
             py = int(y)
         yoff = (cx - x0) * slope + math.sin((cx - x0) / 300.0) * 0.35
-        paste(page, a, int(cx + rng.uniform(-0.35, 0.35)),
+        place(page, a, int(cx + rng.uniform(-0.35, 0.35)),
               py + int(yoff) + round(rng.uniform(-.95, .95)) if jitter else py, color, weight)
 
         if len(cz):
@@ -937,13 +940,13 @@ def draw_line(page, x, y, text, size, rng, color=INK, font_path=FONT_CJK, char_g
             elif ch.isascii() or ch in CENTER or ch in LOW:
                 cx += ink + size * 0.025
             else:
-                cx += ink + size * 0.108 + rng.uniform(-0.55, 0.7)
+                cx += ink + size * 0.145 + rng.uniform(-0.55, 0.7)
         else:
             cx += size * 0.6 * char_gap
     return cx
 
 
-def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=1.18, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True, math_strength=1.0):
+def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=1.18, font_path=FONT_CJK, char_gap=1.0, weight=0, jitter=True, math_strength=1.0, place=paste):
     """行内混排：$...$ 走公式排版，其余逐字符手写。"""
     parts = text.split('$')
     cx = float(x)
@@ -959,11 +962,11 @@ def draw_mixed(page, x, y, text, rng, size, color=INK, math_scale=1.18, font_pat
                 plain = _mathtext_alpha('$'+part.replace(r'\bar','')+'$',_match_math_size(round(size*.94)*1.05))
                 if plain is not None:
                     shift = max(0,a.shape[0]-plain.shape[0])*.48
-            paste(page, a, int(cx), int(y+size*.415-a.shape[0]*.50-shift), color, weight)
+            place(page, a, int(cx), int(y+size*.415-a.shape[0]*.50-shift), color, weight)
             cx += a.shape[1] + size * 0.14
         else:
             cx = draw_line(page, int(cx), y, part, size, rng, color, font_path=font_path, char_gap=char_gap,
-                           weight=weight, jitter=jitter)
+                           weight=weight, jitter=jitter, place=place)
     return cx
 
 
@@ -1572,10 +1575,10 @@ def _wrap_mixed(text: str, limit: int):
 
     lines, cur, cur_w = [], '', 0.0
     for w, seg in units:
-        if cur and cur_w + w > limit:
+        if cur.strip() and cur_w + w > limit:
             lines.append(cur)
             cur, cur_w = '', 0.0
-            if seg == ' ':
+            if seg.isspace():
                 continue
         cur += seg
         cur_w += w
@@ -1612,11 +1615,13 @@ def wrap(text, n):
             unit = text[i:j]; i = j
         else:
             unit = ch; i += 1
-        if len(cur) + len(unit) > n and cur:
+        if len(cur) + len(unit) > n and cur.strip():
             carry = ''
             while cur and cur[-1] in '=+−-/,;：、':
                 carry = cur[-1] + carry; cur = cur[:-1]
-            out.append(cur); cur = carry + unit
+            if cur.strip():
+                out.append(cur.rstrip())
+            cur = carry + unit.lstrip()
         else:
             cur += unit
     if cur:
@@ -1700,29 +1705,69 @@ class Handwriter:
                 # 太长就折行，别整行缩小
                 max_chars = max(40, int(self.wrap_chars * 3.4))   # 公式字符窄，别过早折行
                 for chunk in _split_tex(text, max_chars):
-                    plan.append(('f', chunk, span))
+                    plan.append(('f', chunk, span, False))
             elif kind in ('gap', 'h'):
-                plan.append((kind, text, span))
-            elif kind == 't':
-                for seg in wrap(text, self.wrap_chars):
-                    plan.append(('t', seg, span))
-            elif kind == 'm':
-                for seg in _wrap_mixed(text, self.wrap_chars):
-                    plan.append(('m', seg, span))
+                plan.append((kind, text, span, False))
+            elif kind in ('t', 'm'):
+                wrap_line = wrap if kind == 't' else _wrap_mixed
+                segments = wrap_line(text, self.wrap_chars)
+                for index, segment in enumerate(segments):
+                    plan.append((kind, segment, span, index < len(segments) - 1))
             else:
-                plan.append((kind, text, span))
+                plan.append((kind, text, span, False))
         return plan
+
+    def _table_row_height(self):
+        return math.ceil(self.fs['t'] * 1.8)
+
+    def _draw_table_row(self, page, top, cells, rng):
+        bottom = top + self._table_row_height()
+        bounds = [self.ml + round(i * self.maxw / len(cells)) for i in range(len(cells) + 1)]
+        grid = ImageDraw.Draw(page)
+        for x in bounds:
+            grid.line((x, top, x, bottom), fill=self.ink, width=2)
+        for y in (top, bottom):
+            grid.line((bounds[0], y, bounds[-1], y), fill=self.ink, width=2)
+
+        size = self.fs['t'] * 0.84
+        for left, right, cell in zip(bounds, bounds[1:], cells):
+            glyphs = []
+
+            def collect(_page, alpha, x, y, _color, _weight):
+                glyphs.append((alpha, x, y))
+
+            draw_mixed(page, 0, 0, cell, rng, size, font_path=self.cjk_font,
+                       char_gap=self.char_gap, jitter=self.jitter,
+                       math_strength=self.math_strength, place=collect)
+            if not glyphs:
+                continue
+            x0 = min(x for _, x, _ in glyphs)
+            y0 = min(y for _, _, y in glyphs)
+            width = max(x + alpha.shape[1] for alpha, x, _ in glyphs) - x0
+            height = max(y + alpha.shape[0] for alpha, _, y in glyphs) - y0
+            scale = min(1.0, max(1, right - left - 16) / width, (bottom - top - 8) / height)
+            for alpha, x, y in glyphs:
+                if scale < 1:
+                    h, w = alpha.shape
+                    alpha = cv2.resize(alpha, (max(1, round(w * scale)), max(1, round(h * scale))),
+                                       interpolation=cv2.INTER_AREA)
+                px = (left + right - width * scale) / 2 + (x - x0) * scale
+                py = (top + bottom - height * scale) / 2 + (y - y0) * scale
+                paste(page, alpha, px, py, self.ink, self.weight)
+        return bottom
 
     def _row_heights(self, plan):
         """Bounds include the actual baseline advance and spacing in render()."""
         g = self.line_gap
-        for kind, text, span in plan:
+        for kind, text, span, _ in plan:
             if kind == 'f':
                 a = _at_source(span, formula_alpha, text, self.fs['f'], random.Random(1), warp=0)
                 height = a.shape[0]
                 if a.shape[1] > self.maxw:
                     height = max(2, int(height * self.maxw / a.shape[1]))
                 yield height + math.ceil(28 * g) + 3
+            elif kind == 'table':
+                yield self._table_row_height() + math.ceil(28 * g)
             elif kind == 'h':
                 yield math.ceil(self.fs[kind] + 54 * g + 6)
             elif kind == 'gap':
@@ -1736,10 +1781,20 @@ class Handwriter:
         page = []
         used = 220
         plan = self._plan()
-        for row, height in zip(plan, self._row_heights(plan)):
+        for index, (row, height) in enumerate(zip(plan, self._row_heights(plan))):
             if self.fixed_height and height + 220 > page_height:
                 raise ValueError('纸张高度不足，请增大纸张高度或减小字号。')
-            if page and (used + height > page_height or (self.max_rows and len(page) >= self.max_rows)):
+            needed_height, needed_rows = height, 1
+            if page and row[0] == 'table' and (index == 0 or plan[index - 1][0] != 'table'):
+                end = index + 1
+                while end < len(plan) and plan[end][0] == 'table':
+                    end += 1
+                table_rows = end - index
+                if 220 + table_rows * height <= page_height and (
+                        not self.max_rows or table_rows <= self.max_rows):
+                    needed_height, needed_rows = table_rows * height, table_rows
+            if page and (used + needed_height > page_height or
+                         (self.max_rows and len(page) + needed_rows > self.max_rows)):
                 groups.append(page)
                 page, used = [], 220
             if page or row[0] != 'gap':
@@ -1782,7 +1837,15 @@ class Handwriter:
                 draw_paper_pattern(page, self.paper_pattern, self.paper)
         y = 70
         last_bottom = 0
-        for kind, text, span in plan:
+        table_bottom = None
+        for kind, text, span, justify in plan:
+            if kind == 'table':
+                top = table_bottom if table_bottom is not None else round(max(y, last_bottom + 28 * g))
+                table_bottom = _at_source(span, self._draw_table_row, page, top, text, rng)
+                last_bottom = table_bottom
+                y = table_bottom + int(28 * g)
+                continue
+            table_bottom = None
             if kind == 'gap':
                 y += self.LH['gap'] * g
                 last_bottom = y
@@ -1801,14 +1864,27 @@ class Handwriter:
             if kind in ('t', 'm'):
                 base = y + self.fs[kind] * 0.86 + rng.uniform(-0.6, 0.6)
                 x = self.ml + rng.uniform(-1.5, 1.5)
+                glyphs = []
+
+                def collect(_page, alpha, px, py, color, weight):
+                    glyphs.append((alpha, px, py, color, weight))
+
+                place = collect if justify else paste
                 if kind == 't':
                     draw_line(page, x, base, text, self.fs['t'], rng, color=self.ink,
                               font_path=self.cjk_font, char_gap=self.char_gap,
-                          weight=self.weight, jitter=self.jitter)
+                              weight=self.weight, jitter=self.jitter, place=place)
                 else:
                     _at_source(span, draw_mixed, page, x, base, text, rng, self.fs['m'], color=self.ink,
                                font_path=self.cjk_font, char_gap=self.char_gap,
-                          weight=self.weight, jitter=self.jitter, math_strength=self.math_strength)
+                          weight=self.weight, jitter=self.jitter, math_strength=self.math_strength, place=place)
+                if glyphs:
+                    right = max(px + alpha.shape[1] for alpha, px, *_ in glyphs)
+                    gaps = max(1, len(glyphs) - 1)
+                    # 限制对齐带来的字距变化，避免同一段里松紧相差太大。
+                    extra = min(max(0, self.page_w - self.mr - right) / gaps, self.fs[kind] * 0.10)
+                    for index, (alpha, px, py, color, weight) in enumerate(glyphs):
+                        paste(page, alpha, px + round(index * extra), py, color, weight)
                 last_bottom = base + self.fs[kind] * 0.20
                 y = last_bottom + int(50 * g) + rng.uniform(-0.8, 0.8)
                 continue

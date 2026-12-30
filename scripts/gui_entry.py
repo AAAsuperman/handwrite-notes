@@ -343,42 +343,11 @@ def _row_to_lines(row: str) -> list:
     return ["".join(segs)] if segs else []
 
 
-def _format_markdown_tables(text: str) -> str:
-    """把 Markdown 表格转成按列对齐的纯文本行；分隔行（|---|）丢弃。"""
-    lines = text.split("\n")
-    out = []
-    i = 0
-    while i < len(lines):
-        s = lines[i].strip()
-        if s.startswith("|") and s.count("|") >= 2 and s.endswith("|"):
-            block = []
-            while i < len(lines) and lines[i].strip().startswith("|") and lines[i].strip().count("|") >= 2:
-                block.append(lines[i].strip())
-                i += 1
-            rows = []
-            for b in block:
-                cells = [c.strip() for c in b.strip("|").split("|")]
-                if cells and all(_re.fullmatch(r":?-{2,}:?", c) for c in cells if c.strip()) and any(c.strip() for c in cells):
-                    continue            # |---| 分隔行
-                rows.append(cells)
-            if not rows:
-                continue
-
-            def _dw(t):
-                return sum(2 if ord(ch) > 0x2E7F else 1 for ch in t)
-
-            ncol = max(len(r) for r in rows)
-            widths = [0] * ncol
-            for r in rows:
-                for j, c in enumerate(r):
-                    widths[j] = max(widths[j], _dw(c))
-            for r in rows:
-                r = r + [""] * (ncol - len(r))
-                out.append("  |  ".join(c for c in r).rstrip())
-            continue
-        out.append(lines[i])
-        i += 1
-    return "\n".join(out)
+def _table_cells(line):
+    line = line.strip()
+    if line.startswith("|") and line.endswith("|") and line.count("|") >= 3:
+        return tuple(cell.strip().replace(r"\|", "|") for cell in _re.split(r"(?<!\\)\|", line[1:-1]))
+    return ()
 
 
 _CJK_MATH_PUNCT = '。；：！？，、…'
@@ -436,10 +405,17 @@ def _peel_math_punctuation(text: str) -> str:
 
 def _normalize_tex_blocks(text: str) -> str:
     """把 \[ \] / \( \) 统一成 $...$，并把 aligned 拆成多行公式。"""
-    def repl_display(m):
-        rows = _clean_display_tex(m.group(1))
-        return "\n".join(rows)
+    def repl_display(match):
+        return "\n".join(_clean_display_tex(match.group(1)))
 
+    def literal_braces(body):
+        return body.replace(r"\\{", r"\{").replace(r"\\}", r"\}")
+
+    # 兼容从编辑器贴入的双反斜杠公式定界符。
+    text = _re.sub(r"\\\\\[(.*?)\\\\\]",
+                   lambda m: "\n".join(_clean_display_tex(literal_braces(m.group(1)))), text, flags=_re.S)
+    text = _re.sub(r"\\\\\((.*?)\\\\\)",
+                   lambda m: "$" + literal_braces(m.group(1)).strip() + "$", text, flags=_re.S)
     text = _re.sub(r"\\\[(.*?)\\\]", repl_display, text, flags=_re.S)
     text = _re.sub(r"\\\((.*?)\\\)", lambda m: "$" + m.group(1).strip() + "$", text, flags=_re.S)
     return _re.sub(r"(\\begin\{aligned\*?\}.*?\\end\{aligned\*?\})", repl_display, text, flags=_re.S)
@@ -455,7 +431,7 @@ def _paste_math(text):
     text = _re.sub(r"(?m)([^\n$])\n[ \t]*(?==)", r"\1 ", text)
     lines = []
     for line in text.split("\n"):
-        if r"\text" in line or r"\mathrm" in line:
+        if _table_cells(line) or r"\text" in line or r"\mathrm" in line:
             lines.append(line)
             continue
         if "$" not in line and _re.search(r"[\u4e00-\u9fff（）]",line) and "\\" in line:
@@ -490,14 +466,30 @@ def parse_text(text, *, source_spans=None):
 
     连续的多行公式环境（\\begin...\\end 或含 & \\ 的行）会合并成一个公式块。
     """
-    text = _format_markdown_tables(text)
     text = _paste_math(_normalize_tex_blocks(he.normalize_overline(text)))
     text = _peel_math_punctuation(text)
     raw_lines = text.split("\n")
     lines = []
     i = 0
     while i < len(raw_lines):
-        s = raw_lines[i].strip()
+        header = _table_cells(raw_lines[i])
+        separator = _table_cells(raw_lines[i + 1]) if header and i + 1 < len(raw_lines) else ()
+        if len(header) == len(separator) and separator and all(
+                _re.fullmatch(r":?-+:?", cell) for cell in separator):
+            rows = [(i, header)]
+            i += 2
+            while i < len(raw_lines) and (cells := _table_cells(raw_lines[i])):
+                rows.append((i, cells))
+                i += 1
+            columns = max(len(cells) for _, cells in rows)
+            for row_index, cells in rows:
+                lines.append(('table', cells + ('',) * (columns - len(cells))))
+                if source_spans is not None:
+                    source_spans.append((row_index + 1, row_index + 1))
+            continue
+        raw = raw_lines[i]
+        indent = _re.match(r"[ \t\u3000]*", raw)[0]
+        s = raw.strip()
         if source_spans is not None:
             source_spans.append((i + 1, i + 1))
         if not s:
@@ -520,7 +512,7 @@ def parse_text(text, *, source_spans=None):
             i += 1
             continue
         if '$' in s:
-            lines.append(('m', s))
+            lines.append(('m', indent + s))
             i += 1
             continue
         # 纯 ASCII 且带数学符号的行（如 2.X~P(2),y=3X-2）也按公式排，
@@ -560,13 +552,13 @@ def parse_text(text, *, source_spans=None):
         if is_latex:
             if re.search(r'[\u4e00-\u9fff]', s):
                 # 中文里夹了 LaTeX 命令：按混排处理，不能整行塞进 mathtext
-                lines.append(('m', _wrap_latex_in_mixed(s)))
+                lines.append(('m', indent + _wrap_latex_in_mixed(s)))
             else:
                 lines.append(('f', '$' + _normalize_latex(s) + '$'))
             i += 1
             continue
 
-        lines.append(('t', s))
+        lines.append(('t', indent + s))
         i += 1
     return lines
 
@@ -987,6 +979,12 @@ class App:
         spacing=[(x[0],x[0]) for x in SPACING]
         self.line_var=options(effect,'行距',spacing,'标准')
         self.space_var=options(effect,'字距',spacing,'标准')
+        wrap_row = tk.Frame(effect, bg=C_CARD)
+        wrap_row.pack(fill='x', pady=5)
+        self._label(wrap_row, '每行字数').pack(side='left', padx=(0, 8))
+        self.wrap_var = tk.StringVar(value='26')
+        ttk.Combobox(wrap_row, textvariable=self.wrap_var, state='readonly', width=6,
+                     values=tuple(range(12, 31))).pack(side='left')
         group(effect,'数学公式')
         self.frac_var=options(effect,'分式',[('竖式','竖式'),('横式','横式')],'竖式')
         self.math_var=options(effect,'笔迹',[(v,v) for v in ('工整','自然','明显')],'自然')
@@ -1113,7 +1111,7 @@ class App:
         self.apply_theme()
         self.theme_timer=self.root.after(1200,self.watch_theme)
         self.root.bind('<Destroy>',self.dispose_timers,add='+')
-        for setting in (self.fixed_page,self.page_width,self.page_height,self.page_rows,self.font_var, self.size_var, self.line_var, self.space_var,
+        for setting in (self.fixed_page,self.page_width,self.page_height,self.page_rows,self.font_var, self.size_var, self.line_var, self.space_var, self.wrap_var,
                         self.weight_var, self.frac_var, self.math_var, self.pattern,
                         self.paper_var, self.ink_var, self.resolution, self.paginate,
                         self.seed, self.kind, self.jitter, self.stroke, self.hand_var, self.variant_var):
@@ -1337,7 +1335,7 @@ class App:
         mode = self.nb.index('current')
         source = (self.textbox.get('1.0','end-1c') if mode == 0 else
                   self.spec.get() if mode == 1 else tuple(self.batch_paths))
-        return (mode, source, self.seed.get(), self.kind.get(), self.resolution.get(),
+        return (mode, source, self.seed.get(), self.kind.get(), self.resolution.get(), self.wrap_var.get(),
                 self.paginate.get(), repr(self._style()))
 
     def empty_preview(self):
@@ -2128,6 +2126,7 @@ class App:
                 if not messagebox.askyesno('覆盖图片', f'是否覆盖已有图片？\n{destination}', default='no'):
                     return
             width = int(self.resolution.get().split('·')[1].split()[0])
+            wrap = int(self.wrap_var.get())
             style = self._style()
             paginate = self.paginate.get()
         except (ValueError, OSError) as exc:
@@ -2152,13 +2151,13 @@ class App:
                 try:
                     self.render_events.put(('progress', f'正在渲染{"预览" if preview else "图片"} {index}/{len(jobs)}'))
                     if isinstance(source, Path):
-                        raw = source.read_text(encoding='utf-8-sig').strip()
+                        raw = source.read_text(encoding='utf-8-sig')
                         lines = parse_text(raw)
                         if not lines:
                             raise ValueError('文本为空。')
                     if lines is None:
                         lines = read_spec(source)
-                    writer = make_writer(lines, seed=seed, width=width, style=style, source_spans=spans)
+                    writer = make_writer(lines, seed=seed, width=width, wrap=wrap, style=style, source_spans=spans)
                     outputs.extend(export_images(writer, target, paginate, replace=(mode != 2)))
                 except Exception as exc:
                     span = getattr(exc, 'source_span', None)
